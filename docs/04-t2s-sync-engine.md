@@ -272,6 +272,12 @@ Fingerprinting audio is not magic. The following are known to degrade match accu
 
 ---
 
+## Measuring accuracy before and after a change
+
+The figures above are typical, not yours. Before tuning a threshold, switching engine or deploying a new model, measure it on recordings of your own content in your listeners' conditions. The [match evaluation harness](../services/match-eval/README.md) does this against any engine that speaks `/t2s/sync`. It labels real recordings and scores every answer by what the app would do with it, so wrong-title and wrong-offset syncs are counted separately from misses. It can also compare a candidate with your current engine and give a pass or fail verdict.
+
+---
+
 ## What to monitor
 
 - **Match rate per request:** how many sync requests return a confident match (>0.85). Should be >70% for a healthy deployment.

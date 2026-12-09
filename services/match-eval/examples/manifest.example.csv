@@ -1,0 +1,5 @@
+clip_id,audio_path,expected_title_id,expected_offset_seconds,tags,notes
+kitchen-take-1-000,clips/kitchen-take-1-000.mp3,2b237778-288a-4b05-b075-798804d26537,3190.250,source:real;noise:kitchen;device:pixel-7,From kitchen-take-1.m4a at 0.0 s; peak ratio 4.12
+kitchen-take-1-001,clips/kitchen-take-1-001.mp3,2b237778-288a-4b05-b075-798804d26537,3200.250,source:real;noise:kitchen;device:pixel-7,From kitchen-take-1.m4a at 10.0 s; peak ratio 3.87
+quiet-lounge-000,clips/quiet-lounge-000.mp3,90b0de82-0000-0000-0000-000000000000,754.500,source:real;noise:none;device:iphone-13,
+other-show-000,clips/other-show-000.mp3,,,source:real;negative,A programme that is not in the catalogue

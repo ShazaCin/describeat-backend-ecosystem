@@ -1,0 +1,13 @@
+# Build and install output
+*.egg-info/
+build/
+dist/
+
+# Clip sets and runs are licensed programme audio and local results.
+# Keep them outside the repository.
+eval/
+runs/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
