@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "describeat-match-eval"
+version = "0.1.0"
+description = "Evaluation harness for DescribeAT match and sync: measures how often a matcher finds the right title at the right moment, and how often it gets it wrong."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "AGPL-3.0-only"
+authors = [{ name = "DescribeAT contributors" }]
+keywords = ["describeat", "audio-description", "audio-fingerprinting", "evaluation", "accessibility"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Topic :: Multimedia :: Sound/Audio :: Analysis",
+]
+
+# No runtime dependencies for running and scoring. Media work shells out to
+# ffmpeg/ffprobe, the same binaries the audio normaliser uses.
+dependencies = []
+
+[project.optional-dependencies]
+# Only the `label` command (aligning real recordings) needs numpy.
+label = ["numpy>=1.24"]
+dev = ["pytest>=8", "numpy>=1.24"]
+
+[project.scripts]
+describeat-match-eval = "describeat_match_eval.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/ShazaCin/describeat-backend-ecosystem"
+Issues = "https://github.com/ShazaCin/describeat-backend-ecosystem/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+  "ffmpeg: test requires the ffmpeg and ffprobe binaries",
+]

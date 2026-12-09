@@ -83,3 +83,39 @@ jobs:
           assert "Resources" in document, "the template has no Resources section"
           print("template.yaml parses,", len(document["Resources"]), "resources")
           PY
+
+  match-eval:
+    name: Match evaluation harness
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/match-eval
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: services/match-eval/pyproject.toml
+
+      - name: Install ffmpeg
+        # The clip, media and labelling tests need real ffmpeg.
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ffmpeg
+          ffmpeg -version | head -1
+
+      - name: Install the package
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Run the tests
+        run: python -m pytest tests/ -v
+
+      - name: Check the package builds
+        run: python -m pip install --upgrade build && python -m build

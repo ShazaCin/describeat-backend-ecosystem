@@ -46,7 +46,8 @@ describeat-backend-ecosystem/
 │   └── 11-troubleshooting-faq.md     ← 22 issues + 22 FAQ items (Symptom → Cause → Diagnostic → Fix)
 │
 ├── services/                         ← runnable backend services
-│   └── audio-normaliser/            ← converts uploads into the format the backend expects
+│   ├── audio-normaliser/            ← converts uploads into the format the backend expects
+│   └── match-eval/                  ← measures how well a matcher syncs, and compares matchers
 │
 ├── diagrams/                         ← SVG architecture diagrams
 │   ├── 01-overview.svg
