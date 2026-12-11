@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "describeat-match-train"
+version = "0.1.0"
+description = "Train a noise-robust audio matcher for DescribeAT: an embedding model that survives real rooms and phone microphones."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "AGPL-3.0-only"
+authors = [{ name = "DescribeAT contributors" }]
+keywords = ["describeat", "audio", "fingerprinting", "contrastive-learning", "accessibility"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Topic :: Multimedia :: Sound/Audio :: Analysis",
+]
+
+# torch and numpy are needed for the model and the feature extraction.
+# The evaluation harness they plug into has no runtime dependencies, and
+# this service keeps its own footprint separate from it.
+dependencies = [
+  "numpy>=1.24",
+  "torch>=2.2",
+]
+
+[project.optional-dependencies]
+# Running the evaluation harness needs the match-eval service.
+harness = ["describeat-match-eval"]
+dev = ["pytest>=8", "soundfile>=0.12"]
+
+[project.scripts]
+describeat-match-train = "describeat_match_train.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+  "slow: test takes more than a few seconds",
+]

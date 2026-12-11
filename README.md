@@ -47,7 +47,8 @@ describeat-backend-ecosystem/
 │
 ├── services/                         ← runnable backend services
 │   ├── audio-normaliser/            ← converts uploads into the format the backend expects
-│   └── match-eval/                  ← measures how well a matcher syncs, and compares matchers
+│   ├── match-eval/                  ← measures how well a matcher syncs, and compares matchers
+│   └── match-train/                 ← trains a noise-robust matcher, and scores it with match-eval
 │
 ├── diagrams/                         ← SVG architecture diagrams
 │   ├── 01-overview.svg
