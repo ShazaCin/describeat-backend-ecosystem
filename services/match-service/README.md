@@ -128,6 +128,66 @@ This reports how many titles the index and the catalogue each hold, which
 of the index's titles the catalogue does not describe, and what the
 service answers for a clip. Add `--json` for machine-readable output.
 
+## What it scored
+
+The model behind it was trained on **real programme audio** — film and
+venue recordings, not speech — and then scored **through this service,
+over HTTP**, by the [evaluation harness](../match-eval). The harness
+generated 576 clips from 24 titles with its own ffmpeg presets and sent
+each one over the wire, in the request the app sends.
+
+| | |
+|---|---|
+| Synced correctly | **520 of 576 (90.3 percent)** |
+| Synced to the wrong place | 3 of 576 (0.5 percent) |
+| Right answer offered as a suggestion | 49 of 576 (8.5 percent) |
+| Missed | 4 of 576 (0.7 percent) |
+| Errors | 0 |
+| Median response time | **0.37 s** |
+
+By condition: clean 96 of 96, low bit rate 96 of 96, TV speaker 95 of
+96, room 90 of 96, background noise at 10 dB 84 of 96, and background
+noise at 0 dB 59 of 96.
+
+The offset error on a correct match has a median of 0.03 seconds, which
+is the patch grid: patches step 0.1 seconds, so the offset cannot be
+reported more finely than that.
+
+The **response time** is the number worth watching, because ADR-002 sets
+a budget of one to three seconds per request. The first request after
+the service starts is slower, because the GPU has to warm up.
+
+### The hard case is noise
+
+Background noise as loud as the programme is where it struggles: 59 of
+96, against 96 of 96 on clean audio. That is the condition a listener in
+a noisy room is in, and it is the one to improve before a deployment.
+
+Akesbi et al. (arXiv:2310.13388) measured the same thing on other
+engines: Audfprint's identification rate on noisy three-second queries
+falls from 80.8 percent to 24.6 percent, and Dejavu's from 81.5 percent
+to 21.8 percent. Noise, not the choice of algorithm, is the dominant
+failure mode, and training against realistic noise is the fix. This
+service is the trained half of that answer; more training on noisier
+audio, from more titles, is the other half.
+
+### The threshold is a decision, not a default
+
+The harness sweeps the confidence cut-off, which is the evidence for
+choosing one:
+
+| Cut-off | Synced | Wrong syncs |
+|---|---|---|
+| 0.50 | 93.9 percent | 2.8 percent |
+| 0.70 | 93.1 percent | 1.6 percent |
+| **0.85** (the app's default) | **90.3 percent** | **1.2 percent** |
+| 0.95 | 79.2 percent | 0.5 percent |
+
+A wrong sync is worse than no sync, because the listener is told they
+are watching the wrong thing. That is the argument for the app's 0.85
+default, and it is the number to argue about if the sync rate matters
+more to a deployment than the occasional wrong answer.
+
 ## Known limits
 
 - **The model has to be trained on your content.** A checkpoint trained
@@ -146,5 +206,8 @@ service answers for a clip. Add `--json` for machine-readable output.
 - **There is no fingerprinter yet.** The index is built by a command, by
   hand. ADR-002 wants a fingerprinter as a separate, on-demand service,
   and that is not built.
+- **The authentication is not verified here.** The matcher has nothing
+  to check a Cognito token against; that belongs to the API gateway in
+  front of the service.
 - **Do not commit recordings or checkpoints.** Programme audio is
   licensed content, and a checkpoint is a build artifact.

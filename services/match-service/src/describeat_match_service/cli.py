@@ -89,7 +89,19 @@ def _load(args: argparse.Namespace):
 
 def command_serve(args: argparse.Namespace) -> int:
     """Start the HTTP service."""
-    from wsgiref.simple_server import make_server
+    from socketserver import ThreadingMixIn
+    from wsgiref.simple_server import WSGIServer, make_server
+
+    class ThreadingWSGIServer(ThreadingMixIn, WSGIServer):
+        """A server that answers one request per thread.
+
+        The plain server handles one request at a time, so a single slow
+        one stops the service answering anyone else. A deployment
+        should use gunicorn, which does this anyway; this keeps the
+        plain server honest for development.
+        """
+
+        daemon_threads = True
 
     matcher = _load(args)
 
@@ -115,7 +127,7 @@ def command_serve(args: argparse.Namespace) -> int:
     )
     print(f"Confidence cut-off: {matcher.confidence_check}")
 
-    with make_server(args.host, args.port, application) as server:
+    with make_server(args.host, args.port, application, server_class=ThreadingWSGIServer) as server:
         try:
             server.serve_forever()
         except KeyboardInterrupt:

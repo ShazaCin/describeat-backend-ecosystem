@@ -163,19 +163,40 @@ class SyncApplication:
 
     @staticmethod
     def _read_body(environ: dict[str, Any]) -> bytes | None:
-        try:
-            length = int(environ.get("CONTENT_LENGTH") or 0)
-        except (TypeError, ValueError):
-            length = 0
+        """Read the request body, and never block on it.
 
-        if length > MAX_BODY_BYTES:
-            return None
+        The length is read from the ``Content-Length`` header, and the
+        body is read for exactly that many bytes. Reading "whatever
+        arrives" instead is a trap: on a kept-alive connection there is
+        no end to the stream until the client goes away, so a request
+        with no length hangs the server until it times out. A request
+        with ``Content-Length: 0`` is the common way to hit it, and it
+        would stop the service answering anyone else.
+        """
+        raw_length = environ.get("CONTENT_LENGTH")
 
+        if raw_length is not None:
+            try:
+                length = int(raw_length)
+            except (TypeError, ValueError):
+                length = 0
+            if length < 0:
+                length = 0
+            if length > MAX_BODY_BYTES:
+                return None
+            stream = environ.get("wsgi.input")
+            if stream is None:
+                return b""
+            body = stream.read(length)
+            return body or b""
+
+        # No length: the body is chunked, so it ends when the stream
+        # does. Read it with a cap so a runaway client cannot exhaust
+        # the server's memory.
         stream = environ.get("wsgi.input")
         if stream is None:
             return b""
-
-        body = stream.read(length) if length else stream.read()
+        body = stream.read(MAX_BODY_BYTES + 1)
         if body is None:
             return b""
         if len(body) > MAX_BODY_BYTES:

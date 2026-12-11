@@ -149,6 +149,35 @@ def test_a_body_that_is_not_audio_is_a_bad_request():
 
 def test_the_response_is_json():
     app = SyncApplication(_StubMatcher([("oppenheimer", 12.5, 0.93)]))
-    _, headers, _ = _call(app, body=b"x")
+    _, headers, _ = _call(app)
     assert headers["Content-Type"] == "application/json"
     assert int(headers["Content-Length"]) > 0
+
+
+def test_an_empty_body_is_answered_rather_than_hanging():
+    """A request with no body must not block the server.
+
+    Reading "whatever arrives" instead of reading the declared length
+    hangs on a kept-alive connection, because the stream has no end
+    until the client goes away. That would stop the service answering
+    anyone else, not just the client that sent the empty request.
+    """
+    app = SyncApplication(_StubMatcher([("oppenheimer", 12.5, 0.93)]))
+
+    captured = {}
+
+    def start_response(status, headers):
+        captured["status"] = int(status.split(" ", 1)[0])
+
+    environ = {
+        "REQUEST_METHOD": "POST",
+        "PATH_INFO": "/t2s/sync",
+        "QUERY_STRING": "",
+        "CONTENT_TYPE": "audio/mpeg",
+        "CONTENT_LENGTH": "0",
+        "wsgi.input": io.BytesIO(b""),
+    }
+
+    # If the body read blocked, this would never return.
+    app(environ, start_response)
+    assert captured["status"] == 400
