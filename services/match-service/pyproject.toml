@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "describeat-match-service"
+version = "0.1.0"
+description = "The /t2s/sync matcher service for DescribeAT: answers a sync request with the title playing and the position in it."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "AGPL-3.0-only"
+authors = [{ name = "DescribeAT contributors" }]
+keywords = ["describeat", "audio-description", "fingerprinting", "accessibility"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Web Environment",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Topic :: Multimedia :: Sound/Audio :: Conversion",
+]
+
+# The service reuses the model and the catalogue index from the training
+# service, rather than duplicating them. It adds no other runtime
+# dependency of its own.
+dependencies = [
+  "describeat-match-train>=0.1.0",
+]
+
+[project.optional-dependencies]
+# The HTTP server is deliberately plain, so that the service can be run
+# under gunicorn, uvicorn or a Lambda adapter without changing the code.
+server = ["gunicorn>=22"]
+dev = ["pytest>=8", "pyyaml>=6"]
+
+[project.scripts]
+describeat-match = "describeat_match_service.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/ShazaCin/describeat-backend-ecosystem"
+Issues = "https://github.com/ShazaCin/describeat-backend-ecosystem/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+  "ffmpeg: test requires the ffmpeg and ffprobe binaries",
+]
