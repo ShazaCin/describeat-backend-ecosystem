@@ -67,6 +67,38 @@ title's patches. The position that wins is the offset. This is the same
 shape as the classic fingerprinting approaches, with a learned embedding in
 place of a hash table.
 
+**Confidence.** The score of the best alignment cannot decide whether a
+clip is in the catalogue. The catalogue holds thousands of titles, and each
+holds thousands of positions, so the best of millions of alignments is high
+by chance: a clip that is not in the catalogue at all still scores 0.875,
+against 0.922 for a real match. What tells them apart is the **margin**,
+the gap between the winning title's best alignment and the best alignment
+everywhere else. A real match clears the field by a median of 0.39; the
+best of a large catalogue of near-misses, by a median of 0.02. The
+confidence curve is calibrated on that gap.
+
+## What it scored
+
+Trained on 72 LibriSpeech chapters, scored on 25 it had never seen, and
+then scored again through the [evaluation harness](../match-eval) on 240
+clips the harness generated with its own ffmpeg presets:
+
+| | |
+|---|---|
+| Synced correctly | **176 of 180 (97.8 percent)** |
+| Synced to the wrong place | **0** |
+| Right answer offered as a suggestion | 2 of 180 |
+| Missed | 2 of 180 |
+| **False matches on audio not in the catalogue** | **0 of 60** |
+
+The offset error on a correct match has a median of 0.03 seconds, which is
+the patch grid: patches step 0.1 seconds, so the offset cannot be reported
+more finely than that.
+
+Read [the limitations](#known-limits) before trusting any of it. The
+catalogue was 25 titles of speech, not thousands of titles of film, and the
+clips were synthetic.
+
 ## Using it
 
 ### Training
@@ -172,10 +204,18 @@ The tests synthesise their own audio, so no recordings are checked in.
   licensed and has enough distinct content to be a real test. A catalogue of
   film and television will behave differently, and the degradation has to be
   re-tuned for it.
+- **The numbers above came from a 25-title catalogue.** A real one is
+  thousands of titles, and a bigger catalogue means more chances for a
+  coincidence. The confidence is calibrated on the margin over the
+  runner-up, so it should survive, but the calibration needs redoing on a
+  real catalogue.
+- **The clips were synthetic.** The harness can cut labelled clips out of
+  real recordings with its `label` command, and a checkpoint should be
+  scored that way before anyone relies on it.
 - **Real room noise is better than synthetic noise.** The degradation here
-  mixes in Gaussian noise and modelled reflections. A recording of an actual
-  kitchen, an actual living room, an actual second television, is better,
-  and the harness already accepts one through `--noise-file`.
+  mixes in Gaussian-shaped pink noise and modelled reflections. A recording
+  of an actual kitchen, an actual living room, an actual second television,
+  is better, and the harness already accepts one through `--noise-file`.
 - **The model needs a GPU to train quickly.** On CPU it works, but slowly.
   Training on a laptop GPU takes a few minutes per thousand steps.
 - **Do not commit recordings.** Programme audio is licensed content. Keep
