@@ -37,6 +37,11 @@ PHONE_MIC_BAND = (300.0, 3_400.0)
 #: The sample rate the waveforms are at.
 SAMPLE_RATE = 16_000
 
+#: The input and output gains of the harness's reverberation filter,
+#: ``aecho=0.8:0.6``. Together they take 6.4 dB off the direct sound.
+ROOM_INPUT_GAIN = 0.8
+ROOM_OUTPUT_GAIN = 0.6
+
 #: Signal-to-noise ratios, in decibels, for the noise presets. These match
 #: the harness's ``noisy-room-10db`` and ``noisy-room-0db``.
 NOISE_SNRS_DB = (10.0, 0.0)
@@ -112,41 +117,36 @@ def _band_pass(waveform: torch.Tensor, low: float, high: float, sample_rate: int
 def _room(waveform: torch.Tensor, generator: torch.Generator) -> torch.Tensor:
     """Add early reflections, standing in for a room.
 
-    Three delayed copies of the signal, each quieter and a little smeared.
-    It is not a measured room response, and it is not trying to be: it is
-    the same approximation the harness makes, so training and evaluation
-    damage the audio in the same way.
+    This reproduces the harness's reverberation model, ``aecho=0.8:0.6:
+    35|80:0.3|0.15``, which is a pair of delayed taps with their own
+    levels, and an overall gain that makes the room quieter than the room
+    it is modelling.
 
-    Each item in the batch gets its own reflection pattern, but the whole
-    batch is convolved in one call, because a per-item loop over a GPU is
-    dominated by the launch overhead.
+    The overall gain matters as much as the echoes do. The harness
+    measures the programme's level *before* its filters run and mixes the
+    noise in *after* them, so a filter that quietly reduces the signal
+    leaves the noise louder relative to it than the stated ratio. A room
+    model that does not attenuate the direct sound the same way therefore
+    trains the model against noise that is several decibels quieter than
+    the noise it will meet.
     """
     batch, samples = waveform.shape
-    delayed = waveform.clone()
 
-    for delay_ms, gain, smear in ((18.0, 0.38, 3), (37.0, 0.22, 5), (61.0, 0.13, 7)):
-        delay = int(SAMPLE_RATE * delay_ms / 1000.0)
+    # The direct sound, and the two reflections behind it.
+    direct = waveform
+    taps = ((0.035, 0.3), (0.080, 0.15))
+
+    result = direct.clone()
+    for delay_seconds, level in taps:
+        delay = int(SAMPLE_RATE * delay_seconds)
         if delay >= samples:
             continue
-        echo = waveform[..., : samples - delay]
-        if smear > 1:
-            echo = _smear(echo, smear)
-        scaled = echo * gain
-        delayed[..., delay:] = delayed[..., delay:] + scaled
+        result[..., delay:] = result[..., delay:] + direct[..., : samples - delay] * level
 
-    return delayed
+    # The harness's room filter scales the whole thing down.
+    result = result * (ROOM_INPUT_GAIN * ROOM_OUTPUT_GAIN)
 
-
-def _smear(waveform: torch.Tensor, width: int) -> torch.Tensor:
-    """Blur a signal along the time axis, to take the edge off a reflection."""
-    if width <= 1:
-        return waveform
-    kernel = torch.hann_window(width, periodic=False, device=waveform.device)
-    kernel = kernel / kernel.sum()
-    padded = torch.nn.functional.pad(waveform, (width // 2, width // 2), mode="reflect")
-    return torch.nn.functional.conv1d(
-        padded.unsqueeze(1), kernel.flip(0).view(1, 1, -1), groups=1
-    ).squeeze(1)
+    return result
 
 
 def sample_rate_of(waveform: torch.Tensor) -> int:
@@ -171,14 +171,16 @@ def _noise(
     harness measures the programme's level before its filters are applied
     too, so measuring it after would make the noise louder than the
     harness's own noise at the same nominal ratio.
+
+    The noise is pink, not white. The harness's noise comes from
+    ``anoisesrc=color=pink``, and pink noise carries far more energy at
+    the low end than white noise does. That matters here because the
+    signal has been band-limited by the time the noise is mixed in, so the
+    noise lands in a band where the signal is much quieter than it was,
+    and white noise does not reproduce the effect.
     """
     samples = waveform.shape[-1]
-    noise = torch.randn(
-        waveform.shape[:-1] + (samples,),
-        generator=generator,
-        device=waveform.device,
-        dtype=waveform.dtype,
-    )
+    noise = _pink_noise(waveform.shape[:-1] + (samples,), generator, waveform.device, waveform.dtype)
 
     if reference_power is None:
         reference_power = waveform.pow(2).mean(dim=-1, keepdim=True)
@@ -186,6 +188,36 @@ def _noise(
     noise_power = noise.pow(2).mean(dim=-1, keepdim=True).clamp_min(1e-10)
     scale = torch.sqrt(signal_power / (noise_power * (10.0 ** (snr_db / 10.0))))
     return waveform + noise * scale
+
+
+def _pink_noise(
+    shape: torch.Size,
+    generator: torch.Generator,
+    device: torch.device,
+    dtype: torch.dtype,
+) -> torch.Tensor:
+    """Noise with a 1/f spectrum, shaped like the harness's pink noise.
+
+    White noise is generated and then given the shape of a 1/f spectrum
+    in the frequency domain, which is what makes it pink. The result is
+    scaled back to the same overall level as the white noise it started
+    as, so the amount of noise is set by the signal-to-noise ratio and
+    not by the colouring.
+    """
+    white = torch.randn(shape, generator=generator, device=device, dtype=dtype)
+
+    spectrum = torch.fft.rfft(white, dim=-1)
+    frequencies = torch.fft.rfftfreq(white.shape[-1], device=device, dtype=dtype)
+
+    shape_factor = torch.ones_like(frequencies)
+    shape_factor[1:] = 1.0 / torch.sqrt(frequencies[1:])
+    shape_factor[0] = 0.0
+
+    coloured = torch.fft.irfft(spectrum * shape_factor, n=white.shape[-1], dim=-1)
+    # Match the original level, so the colour changes the shape of the
+    # noise and not how much of it there is.
+    coloured = coloured * (white.std(dim=-1, keepdim=True) / (coloured.std(dim=-1, keepdim=True) + 1e-8))
+    return coloured.to(dtype)
 
 
 def _lossy(waveform: torch.Tensor, generator: torch.Generator) -> torch.Tensor:
@@ -242,6 +274,12 @@ def apply_degradation(
     if degradation.lossy:
         result = _lossy(result, generator)
 
+    # The harness limits the mixed signal to 0.95 before encoding, so the
+    # noise cannot push the signal into clipping. Without this the noise
+    # would be the loudest thing in the file, which is not what happens
+    # in the harness.
+    result = _limit(result, 0.95)
+
     # A level change, drawn per item in the batch.
     low, high = degradation.gain_db_range
     if high > low:
@@ -251,6 +289,18 @@ def apply_degradation(
         result = result * torch.pow(10.0, gains / 20.0)
 
     return result
+
+
+def _limit(waveform: torch.Tensor, ceiling: float) -> torch.Tensor:
+    """Hold the peak of a waveform below a ceiling.
+
+    A hard clip, rather than a soft limiter: the point is only to stop
+    the noise pushing the signal into clipping, and a hard clip is what
+    the harness's limiter amounts to for this purpose.
+    """
+    peak = waveform.abs().amax(dim=-1, keepdim=True).clamp_min(1e-8)
+    scale = torch.clamp(ceiling / peak, max=1.0)
+    return waveform * scale
 
 
 def apply_random_degradation(

@@ -187,6 +187,31 @@ def match_clip(
 
     Returns a list of ``(title_id, offset_seconds, score)``, best first.
     """
+    results = match_clip_detailed(model, query_patches, index, device=device, top_k=top_k)
+    return [(title_id, offset, score) for title_id, offset, score, _ in results]
+
+
+def match_clip_detailed(
+    model: PatchEncoder,
+    query_patches: torch.Tensor,
+    index: CatalogueIndex,
+    *,
+    device: torch.device | str = "cpu",
+    top_k: int = 5,
+) -> list[tuple[str, float, float, float]]:
+    """Find the titles a query clip best matches, with how distinctive each is.
+
+    Returns a list of ``(title_id, offset_seconds, score, margin)``, best
+    first.
+
+    The **margin** is the gap between this title's best alignment and the
+    best alignment in every other title. It is what says whether the
+    match is distinctive: with a catalogue of thousands of titles, the
+    highest of a million alignments is high by chance, so the absolute
+    score on its own cannot tell a real match from a coincidence. The
+    margin can, because a real match is far ahead of the field while a
+    coincidence is only a little ahead of it.
+    """
     if query_patches.shape[0] == 0:
         return []
 
@@ -195,7 +220,10 @@ def match_clip(
         embeddings = model(query_patches.to(model_device))
 
     weights = _patch_energy(query_patches.to(model_device))
-    results: list[tuple[str, float, float]] = []
+
+    results: list[tuple[str, float, float, float]] = []
+    peaks: list[tuple[str, float, float]] = []
+
     for title in index.titles:
         if title.patch_count == 0:
             continue
@@ -212,7 +240,19 @@ def match_clip(
         weighted = diagonals * weights.unsqueeze(0)
         scores = weighted.sum(dim=1) / weights.sum().clamp_min(1e-8)
         best = int(torch.argmax(scores))
-        results.append((title.title_id, best * title.stride_seconds, float(scores[best])))
+        peaks.append((title.title_id, float(scores[best]), best * title.stride_seconds))
 
-    results.sort(key=lambda item: item[2], reverse=True)
-    return results[:top_k]
+    if not peaks:
+        return []
+
+    ranked_peaks = sorted(peaks, key=lambda item: -item[1])
+
+    # Each candidate's margin is its gap to the one below it. For the
+    # winner that is the gap to the runner-up, which is what says whether
+    # the match is distinctive.
+    results = []
+    for position, (title_id, score, offset) in enumerate(ranked_peaks[:top_k]):
+        below = ranked_peaks[position + 1][1] if position + 1 < len(ranked_peaks) else 0.0
+        results.append((title_id, offset, score, score - below))
+
+    return results

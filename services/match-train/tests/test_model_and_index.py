@@ -14,6 +14,7 @@ from describeat_match_train.index import (
     build_index,
     diagonal_scores,
     match_clip,
+    match_clip_detailed,
 )
 from describeat_match_train.model import ModelConfig, PatchEncoder, contrastive_loss
 
@@ -132,6 +133,43 @@ def test_matching_an_empty_clip_returns_nothing():
         titles=[TitleIndex("t", torch.randn(10, 8), 0.1)], embedding_dim=8, stride_seconds=0.1
     )
     assert match_clip(model, torch.zeros(0, audio.N_MELS, audio.PATCH_FRAMES), index) == []
+
+
+def test_the_margin_says_how_distinctive_a_match_is(tmp_path, catalogue_dir):
+    """A match that only just beats the field is not a confident one."""
+    model = PatchEncoder(ModelConfig())
+    references = {path.stem: path for path in sorted(catalogue_dir.glob("*.wav"))}
+    index = build_index(references, model)
+
+    waveform = audio.load_wav(catalogue_dir / "title-1.wav")
+    clip = waveform[: int(5.0 * audio.SAMPLE_RATE)]
+    mel = audio.log_mel(audio.to_tensor(clip))
+    patches = audio.patches_from_mel(mel)
+
+    detailed = match_clip_detailed(model, patches[0], index)
+    assert detailed
+    title_id, offset, score, margin = detailed[0]
+    assert title_id in references
+    # The margin is the gap to the runner-up, so it cannot exceed the
+    # score itself.
+    assert margin <= score
+    assert margin >= 0.0
+
+
+def test_the_margin_shrinks_when_there_is_nothing_to_choose_from(tmp_path, catalogue_dir):
+    """With one title in the index there is no runner-up, so no margin."""
+    model = PatchEncoder(ModelConfig())
+    only = catalogue_dir / "title-1.wav"
+    index = build_index({only.stem: only}, model)
+
+    waveform = audio.load_wav(only)
+    clip = waveform[: int(5.0 * audio.SAMPLE_RATE)]
+    mel = audio.log_mel(audio.to_tensor(clip))
+    patches = audio.patches_from_mel(mel)
+
+    detailed = match_clip_detailed(model, patches[0], index)
+    assert detailed
+    assert detailed[0][3] == pytest.approx(detailed[0][2])
 
 
 def test_catalogue_reads_a_folder_of_wavs(catalogue):

@@ -33,7 +33,7 @@ import numpy as np
 import torch
 
 from . import audio
-from .index import CatalogueIndex, match_clip
+from .index import CatalogueIndex, match_clip_detailed
 from .model import load_checkpoint
 
 #: Environment variable naming the checkpoint.
@@ -42,23 +42,57 @@ MODEL_ENV = "MATCH_MODEL"
 #: Environment variable naming the catalogue index.
 INDEX_ENV = "MATCH_INDEX"
 
-#: Below this score the matcher reports no match at all. A clip that
-#: matches nothing should not be given a confident answer.
-MIN_SCORE = 0.0
+#: The confidence below which the matcher reports no match at all. A clip
+#: that matches nothing should not be given a confident answer.
+MIN_CONFIDENCE = 0.5
+
+#: The margin over the runner-up at which the match is half as likely as
+#: not. Calibrated on held-out titles: a real match clears the field by a
+#: median of 0.39, and the best of a large catalogue of near-misses by a
+#: median of 0.02, with the worst of them at 0.07. A midpoint of 0.08
+#: sits in the gap, so a confident answer means the match is distinctly
+#: better than everything else in the catalogue rather than the best of a
+#: lot of noise.
+MARGIN_MIDPOINT = 0.08
+
+#: How quickly the confidence rises with the margin.
+MARGIN_SCALE = 0.03
+
+#: A clip quieter than this, relative to the loudest it could be, is
+#: silence and must not be matched to anything. The app can record a
+#: clip of nothing but room noise, and a matcher that offers a confident
+#: answer to that is worse than one that says nothing.
+SILENCE_CEILING = 1e-3
 
 
-def score_to_confidence(score: float) -> float:
-    """Map an alignment score onto a confidence between 0 and 1.
+def score_to_confidence(score: float, margin: float = 0.0) -> float:
+    """Map an alignment score and its margin onto a confidence.
 
     The raw score is a weighted mean of cosine similarities, so it lives
     between -1 and 1. A clip that matches well scores close to 1; a clip
-    that matches nothing scores near 0. The curve is deliberately gentle
-    in the middle, because that is where the decisions get made, and
-    steeper at the top, so that a clear match is not held back by a
-    slightly better one.
+    that matches nothing scores near 0.
+
+    The score alone is not enough to decide. The catalogue holds
+    thousands of titles, and each holds thousands of positions, so the
+    best of millions of alignments is high by chance: a clip that is not
+    in the catalogue at all still finds a best-of-a-million score close
+    to a real match's. The **margin** is what tells them apart. A real
+    match is far ahead of the field; a coincidence is barely ahead of it.
+
+    So the confidence is driven by the margin, with the score as a
+    second requirement: a match has to be both good on its own and
+    better than everything else in the catalogue.
     """
     clipped = float(np.clip(score, -1.0, 1.0))
-    return float(1.0 / (1.0 + np.exp(-8.0 * (clipped - 0.45))))
+    from_score = 1.0 / (1.0 + np.exp(-8.0 * (clipped - 0.45)))
+
+    # A margin of zero means every title is equally plausible, so the
+    # match is not distinctive however good the absolute score is.
+    from_margin = 1.0 / (
+        1.0 + np.exp(-(margin - MARGIN_MIDPOINT) / MARGIN_SCALE)
+    )
+
+    return float(min(from_score, from_margin))
 
 
 class ModelMatcher:
@@ -78,6 +112,11 @@ class ModelMatcher:
         from describeat_match_eval.matchers import Candidate, MatchResponse
 
         waveform = audio.load_wav(audio_path)
+
+        # A clip of nothing must not be matched to anything.
+        if float(np.abs(waveform).max()) < SILENCE_CEILING:
+            return MatchResponse()
+
         mel = audio.log_mel(audio.to_tensor(waveform, device=self.device), device=self.device)
         patches = audio.patches_from_mel(mel, frames=audio.PATCH_FRAMES, stride=audio.PATCH_STRIDE)
 
@@ -85,12 +124,14 @@ class ModelMatcher:
             return MatchResponse()
 
         with torch.no_grad():
-            ranked = match_clip(self.model, patches[0], self.index, device=self.device, top_k=5)
+            ranked = match_clip_detailed(
+                self.model, patches[0], self.index, device=self.device, top_k=5
+            )
 
         candidates = [
-            Candidate(title_id, offset, score_to_confidence(score))
-            for title_id, offset, score in ranked
-            if score >= MIN_SCORE
+            Candidate(title_id, offset, score_to_confidence(score, margin))
+            for title_id, offset, score, margin in ranked
+            if score_to_confidence(score, margin) >= MIN_CONFIDENCE
         ]
 
         if not candidates:
@@ -102,8 +143,6 @@ class ModelMatcher:
         # reports the best candidate as accepted and the rest as
         # suggestions; the sweep then asks what would happen at any other
         # threshold.
-        from .model import ModelConfig  # noqa: F401  (kept for clarity of intent)
-
         threshold = float(os.environ.get("MATCH_ACCEPT_THRESHOLD", "0.85"))
         best, rest = candidates[0], candidates[1:]
         if best.confidence is not None and best.confidence >= threshold:

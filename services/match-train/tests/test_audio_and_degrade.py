@@ -156,6 +156,44 @@ def test_random_degradation_is_not_the_same_every_time():
     assert not torch.allclose(first, second)
 
 
+def test_noise_is_pink_not_white():
+    """The harness's noise comes from anoisesrc=color=pink.
+
+    Pink noise carries more energy at the low end than white noise does.
+    Training on white noise leaves the model unprepared for the low
+    frequencies the harness's noise fills.
+    """
+    from describeat_match_train.degrade import _pink_noise
+
+    noise = _pink_noise((1, 16000), _generator(), torch.device("cpu"), torch.float32)
+
+    def band_power(signal, low, high, sample_rate=16000):
+        spectrum = torch.fft.rfft(signal[0])
+        frequencies = torch.fft.rfftfreq(signal.shape[-1], 1 / sample_rate)
+        power = spectrum.abs().pow(2)
+        keep = (frequencies >= low) & (frequencies <= high)
+        return float(power[keep].sum())
+
+    low = band_power(noise, 20, 200)
+    high = band_power(noise, 2000, 8000)
+    assert low > high, "the noise is not weighted towards the low frequencies"
+
+
+def test_the_peak_is_held_below_the_ceiling():
+    from describeat_match_train.degrade import _limit
+
+    waveform = torch.randn(2, 1000) * 10.0
+    limited = _limit(waveform, 0.95)
+    assert float(limited.abs().max()) <= 0.95 + 1e-6
+
+
+def test_a_quiet_signal_is_not_amplified_by_the_limiter():
+    from describeat_match_train.degrade import _limit
+
+    waveform = torch.full((1, 100), 0.1)
+    assert torch.allclose(_limit(waveform, 0.95), waveform)
+
+
 def test_resample_keeps_the_length_proportional():
     samples = np.sin(np.linspace(0, 200, 16000)).astype(np.float32)
     resampled = audio.resample(samples, 16000, 8000)

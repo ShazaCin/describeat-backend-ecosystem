@@ -196,13 +196,20 @@ def log_mel(
         waveform = waveform.unsqueeze(0)
 
     waveform = waveform.to(device=device, dtype=torch.float32)
-    window = torch.hann_window(n_fft, device=waveform.device)
+    if waveform.shape[-1] < n_fft:
+        # The window is longer than the signal. Padding it out is the
+        # only way to run the transform at all, and a clip this short
+        # carries no information worth keeping.
+        waveform = torch.nn.functional.pad(
+            waveform, (0, n_fft - waveform.shape[-1])
+        )
+
     spectrum = torch.stft(
         waveform,
         n_fft=n_fft,
         hop_length=hop,
         win_length=n_fft,
-        window=window,
+        window=torch.hann_window(n_fft, device=waveform.device),
         center=True,
         pad_mode="reflect",
         return_complex=True,
