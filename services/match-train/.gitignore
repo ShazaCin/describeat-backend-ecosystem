@@ -1,0 +1,25 @@
+# Checkpoints and catalogues are large, and programme audio is licensed.
+*.pt
+*.pth
+*.ckpt
+catalogue/
+eval/
+runs/
+checkpoints/
+index/
+*.wav
+*.mp3
+*.m4a
+*.flac
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/

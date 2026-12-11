@@ -276,6 +276,14 @@ Fingerprinting audio is not magic. The following are known to degrade match accu
 
 The figures above are typical, not yours. Before tuning a threshold, switching engine or deploying a new model, measure it on recordings of your own content in your listeners' conditions. The [match evaluation harness](../services/match-eval/README.md) does this against any engine that speaks `/t2s/sync`. It labels real recordings and scores every answer by what the app would do with it, so wrong-title and wrong-offset syncs are counted separately from misses. It can also compare a candidate with your current engine and give a pass or fail verdict.
 
+### Training a matcher of your own
+
+Noise, not the algorithm, is the dominant failure mode on real recordings: Audfprint's identification rate on noisy three-second queries falls from 80.8 percent to 24.6 percent, and Dejavu's from 81.5 percent to 21.8 percent (arXiv:2310.13388). A denoiser barely moved those figures, but training against realistic noise did: the same paper reports Dejavu rising to 26.0 percent and Audfprint to 31.9 percent when noisy examples were added to the training data.
+
+The [match training service](../services/match-train/README.md) does that. It trains an encoder that maps a patch of spectrogram to a vector, and matching is then a similarity search against an index of the catalogue, so the catalogue can grow without the model being retrained. It is loaded into the evaluation harness through the harness's own `python:` hook, so a checkpoint is scored exactly as any other matcher would be, and compared against your current engine with the same pass-or-fail gate.
+
+Two things to keep in mind. A spectrogram *classifier* is the wrong shape for this job: matching is a retrieval problem across thousands of titles, and classifier accuracy falls as the number of classes grows (arXiv:2411.12058). And the model has to be trained on audio like your content, not on speech, or it will not transfer.
+
 ---
 
 ## What to monitor

@@ -119,3 +119,34 @@ jobs:
 
       - name: Check the package builds
         run: python -m pip install --upgrade build && python -m build
+
+  match-train:
+    name: Match training service
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/match-train
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: services/match-train/pyproject.toml
+
+      - name: Install the package
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Run the tests
+        # The tests run on the CPU on purpose: they check the maths, not
+        # the speed, and a CPU-only runner keeps the job cheap.
+        run: python -m pytest tests/ -v
+
+      - name: Check the package builds
+        run: python -m pip install --upgrade build && python -m build
