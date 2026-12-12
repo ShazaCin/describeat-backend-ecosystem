@@ -135,11 +135,77 @@ service answers for a clip. Add `--json` for machine-readable output.
 
 ## What it scored
 
-The model behind it was trained on **real programme audio** — film and
-venue recordings, not speech — and then scored **through this service,
-over HTTP**, by the [evaluation harness](../match-eval). The harness
-generated 576 clips from 24 titles with its own ffmpeg presets and sent
-each one over the wire, in the request the app sends.
+### At catalogue scale: 173 titles, 3,740 clips
+
+This is the measurement that matters, because the catalogue a
+deployment will have is large. The model was trained on 173 titles of
+real programme audio, and the harness generated 3,740 clips from them
+and sent each one over the wire, in the request the app sends.
+
+| | |
+|---|---|
+| Synced correctly | **3,115 of 3,740 (89.2 percent)** |
+| Synced to the wrong title | **0** |
+| Synced to the right title, wrong place | 60 (1.7 percent of the positives) |
+| Right answer offered as a suggestion | 288 (8.3 percent) |
+| Missed | 29 (0.8 percent) |
+| False matches on audio not in the catalogue | 5 of 247 (2.0 percent) |
+| Median response time | **0.73 s** |
+| Median offset error | 0.026 s |
+
+By condition: clean 95.1 percent, TV speaker 95.0 percent, room 92.3
+percent, background noise at 10 dB 91.7 percent, and background noise
+at 0 dB 71.7 percent.
+
+**No clip was ever synced to the wrong title.** Across 3,492 positive
+clips and 173 titles, every answer that named a title named the right
+one. The failures were all of one kind: the clip was not synced at all,
+and was offered to the listener as a suggestion instead.
+
+### At catalogue scale: against audfprint
+
+The same baseline, given a database built from the same 173 titles
+(966,695 hashes) and scored on the same 3,740 clips.
+
+| | audfprint | this service |
+|---|---|---|
+| Synced correctly | 2,318 of 3,740 (66.4 percent) | **3,115 of 3,740 (89.2 percent)** |
+| Synced to the wrong title | 33 (0.9 percent) | **0** |
+| Missed | 1,043 (27.9 percent) | **29 (0.8 percent)** |
+| False matches | 0 of 248 | 5 of 247 (2.0 percent) |
+| Median offset error | 0.006 s | 0.026 s |
+| Median response time | 0.48 s | 0.73 s |
+
+The sync rate is up **22.8 points**. The gain is largest exactly where
+it matters: under background noise at 0 dB, audfprint syncs 7.2
+percent of clips and this service syncs 71.7 percent, a tenfold
+difference. Akesbi et al. (arXiv:2310.13388) measured the same
+collapse in audfprint on noisy queries.
+
+**The harness's verdict is "fail", and it is right to be careful.**
+Its rule allows no rise in false matches, and this service has five
+where audfprint has none. Those five are the honest cost of a
+confidence cut-off that is willing to say "yes" — but a wrong sync is
+worse than no sync, because the listener is told they are watching the
+wrong thing. A deployment should weigh this.
+
+The five were checked by hand against the audio. Three of the pairs
+that looked like false matches turned out to be **the same piece of
+music**: a held-out title and a catalogue title that are two recordings
+of one song, so the matcher was right and the label was wrong. The
+catalogue holds both recordings, so a clip of one lines up with the
+other, and the service named the one it actually found. Those were
+relabelled, which is why the false-match count above is five and not
+thirty-eight.
+
+That finding is worth stating plainly, because it is a property of the
+catalogue and not of the matcher: **a catalogue that holds two
+recordings of the same song makes every clip of that song ambiguous.**
+The matcher picks one of them and the app cannot tell it was wrong.
+
+### At 24 titles
+
+The first measurement, before the catalogue was grown:
 
 | | |
 |---|---|
@@ -162,11 +228,22 @@ The **response time** is the number worth watching, because ADR-002 sets
 a budget of one to three seconds per request. The first request after
 the service starts is slower, because the GPU has to warm up.
 
+At 173 titles the response time rose, and a bug was found and fixed: the
+search was reading a value off the GPU once per title, and each of
+those reads waited for the whole queue to drain. It made a request take
+12.5 seconds instead of 0.8. See
+[searching a large catalogue is fast](../match-train/README.md#searching-a-large-catalogue-is-fast).
+
 ### The hard case is noise
 
-Background noise as loud as the programme is where it struggles: 59 of
-96, against 96 of 96 on clean audio. That is the condition a listener in
-a noisy room is in, and it is the one to improve before a deployment.
+Background noise as loud as the programme is where it struggles: at 173
+titles, 71.7 percent of clips sync against 95.1 percent on clean
+audio. That is the condition a listener in a noisy room is in, and it is
+the one to improve before a deployment.
+
+It is still the weakest condition, and the comparison shows how much it
+matters: under the same noise, audfprint syncs 7.2 percent of clips.
+Training against realistic noise is worth 64 points on this condition.
 
 Akesbi et al. (arXiv:2310.13388) measured the same thing on other
 engines: Audfprint's identification rate on noisy three-second queries
@@ -176,27 +253,66 @@ failure mode, and training against realistic noise is the fix. This
 service is the trained half of that answer; more training on noisier
 audio, from more titles, is the other half.
 
+### The catalogue must not hold the same song twice
+
+Three of the five false matches found at catalogue scale were **not**
+false. They were a held-out title and a catalogue title that are two
+recordings of one song, so the matcher named the recording it actually
+found and the label said it was wrong.
+
+That is a catalogue problem rather than a matcher problem, and it has a
+consequence for a deployment: when a catalogue holds two recordings of
+the same piece of music, every clip of that music is ambiguous. The
+matcher will pick one of them, and the app has no way to tell it was
+the wrong one. The catalogue should hold one title per piece of music,
+or the app needs a way to offer both.
+
 ### The threshold is a decision, not a default
 
 The harness sweeps the confidence cut-off, which is the evidence for
-choosing one:
+choosing one. At 173 titles and 3,740 clips:
 
-| Cut-off | Synced | Wrong syncs |
-|---|---|---|
-| 0.50 | 93.9 percent | 2.8 percent |
-| 0.70 | 93.1 percent | 1.6 percent |
-| **0.85** (the app's default) | **90.3 percent** | **1.2 percent** |
-| 0.95 | 79.2 percent | 0.5 percent |
+| Cut-off | Synced | Wrong syncs | False matches |
+|---|---|---|---|
+| 0.50 | 92.7 percent | 4.2 percent | 7.7 percent |
+| 0.70 | 92.0 percent | 4.1 percent | 4.5 percent |
+| **0.85** (the app's default) | **90.0 percent** | **3.9 percent** | **2.0 percent** |
+| 0.90 | 87.6 percent | 3.7 percent | 0.4 percent |
+| 0.95 | 80.3 percent | 3.2 percent | 0 percent |
 
 A wrong sync is worse than no sync, because the listener is told they
 are watching the wrong thing. That is the argument for the app's 0.85
 default, and it is the number to argue about if the sync rate matters
 more to a deployment than the occasional wrong answer.
 
+**The sweep is a counterfactual, not what the service does.** It applies
+the cut-off to the whole candidate list and accepts whichever candidate
+has the highest confidence. The service only ever accepts its
+top-scoring candidate, and only if that one clears the cut-off. So at
+0.85 the service's own decision gives **89.2 percent synced and 1.7
+percent wrong syncs**, a little lower and a lot safer than the sweep
+row above: 105 clips are suggestions the service declined and the sweep
+would have accepted, and every one of them named the wrong title. The
+sweep is the right question to ask about the cut-off; the service's own
+numbers are the right answer to what a listener gets.
+
+**A bigger catalogue moves the argument.** At 24 titles the sweep put
+0.85 at 90.3 percent with 1.2 percent wrong syncs; at 173 titles the
+same cut-off gives 90.0 percent with 3.9 percent wrong syncs. The sync
+rate barely moves, but the cost of a wrong answer triples — because
+there are more titles to be wrong about. The margin is doing its job:
+the score says how far ahead of the field a match is, and with more
+titles the field is larger, so the same score means less.
+
+That is the argument for a cut-off that rises with the catalogue. At 0.95
+the false matches are gone and 80.3 percent still sync.
+
 ### Compared against a fingerprinting engine
 
 The harness can score two matchers against each other, and it was used
-to do exactly that. The baseline was **audfprint**, the landmark
+to do exactly that, twice.
+
+The first measurement, at 24 titles: **audfprint**, the landmark
 fingerprinting engine from Akesbi et al. (arXiv:2310.13388), given a
 database built from the same 24 titles and scored on the same 576 clips.
 
@@ -208,13 +324,19 @@ database built from the same 24 titles and scored on the same 576 clips.
 | Median offset error | 0.01 s | 0.03 s |
 | Median response time | 0.18 s | 0.37 s |
 
-The harness's verdict is **pass**, with the sync rate up 26.7 points and
+The harness's verdict was **pass**, with the sync rate up 26.7 points and
 a sign test of p = 0.000: the candidate newly synced 162 clips and lost
 8.
 
+The second measurement, at 173 titles and 3,740 clips, is
+[above](#at-catalogue-scale-against-audfprint), and it is the one to
+quote. The engine was given a database of 966,695 hashes built from the
+same titles, and both engines were scored on the same clips with the
+same labels.
+
 The gain is largest exactly where it matters. Background noise at 0 dB
-went from 12.5 percent to 61.5 percent, a gain of 49 points, and noise
-at 10 dB went up 40.6 points. That is what training against realistic
+went from 12.5 percent to 61.5 percent at 24 titles, and from 7.2
+percent to 71.7 percent at 173. That is what training against realistic
 noise buys, and it is the opposite of what a fingerprinting engine does
 with noise.
 
