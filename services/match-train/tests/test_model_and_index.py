@@ -9,6 +9,7 @@ import torch
 from describeat_match_train import audio
 from describeat_match_train.catalogue import BatchSampler, build_batch
 from describeat_match_train.index import (
+    _patch_energy,
     CatalogueIndex,
     TitleIndex,
     build_index,
@@ -74,6 +75,26 @@ def test_diagonal_scores_are_empty_when_the_reference_is_too_short():
     assert diagonal_scores(torch.randn(10, 3)).numel() == 0
 
 
+def test_diagonal_scores_handle_a_non_contiguous_input():
+    """A view into another tensor must give the same answer.
+
+    The strided view reads the similarity matrix as flat memory, so it
+    only works on contiguous data. A caller that hands over a slice has
+    to get the right answer, not the wrong one.
+    """
+    torch.manual_seed(0)
+    whole = torch.randn(5, 40)
+    similarities = whole[:, 10:30]
+
+    got = diagonal_scores(similarities)
+    want = torch.stack(
+        [similarities[:, s : s + 5].diagonal() for s in range(20 - 5 + 1)], dim=0
+    )
+
+    assert got.shape == (16, 5)
+    assert torch.allclose(got, want, atol=1e-6)
+
+
 def test_index_covers_every_title(tmp_path, catalogue_dir):
     model = PatchEncoder(ModelConfig())
     references = {path.stem: path for path in sorted(catalogue_dir.glob("*.wav"))}
@@ -133,6 +154,53 @@ def test_matching_an_empty_clip_returns_nothing():
         titles=[TitleIndex("t", torch.randn(10, 8), 0.1)], embedding_dim=8, stride_seconds=0.1
     )
     assert match_clip(model, torch.zeros(0, audio.N_MELS, audio.PATCH_FRAMES), index) == []
+
+
+def test_matching_scores_every_title_the_same_way_as_the_naive_sum(tmp_path, catalogue_dir):
+    """The optimisation must not change what the matcher says.
+
+    The search reads the similarity matrix as a strided view rather than
+    gathering it with an index tensor. That is a different way of
+    getting at the same numbers, and it has to give the same numbers:
+    the same title first, the same offset, the same score.
+    """
+    model = PatchEncoder(ModelConfig())
+    references = {path.stem: path for path in sorted(catalogue_dir.glob("*.wav"))}
+    index = build_index(references, model)
+
+    waveform = audio.load_wav(catalogue_dir / "title-1.wav")
+    clip = waveform[: int(10.0 * audio.SAMPLE_RATE)]
+    mel = audio.log_mel(audio.to_tensor(clip))
+    patches = audio.patches_from_mel(mel)
+
+    ranked = match_clip_detailed(model, patches[0], index)
+
+    # Work out what the score should be, the slow and obvious way. The
+    # score is weighted by the query's own energy, so that a silent patch
+    # does not count for as much as a patch of speech.
+    query = patches[0]
+    with torch.no_grad():
+        embeddings = model(query)
+    weights = _patch_energy(query)
+    expected: list[tuple[str, float]] = []
+    for title in index.titles:
+        reference = title.embeddings
+        similarities = embeddings @ reference.transpose(0, 1)
+        naive = torch.stack(
+            [
+                similarities[:, s : s + query.shape[0]].diagonal()
+                for s in range(reference.shape[0] - query.shape[0] + 1)
+            ],
+            dim=0,
+        )
+        weighted = naive * weights.unsqueeze(0)
+        score = float(weighted.sum(dim=1).max() / weights.sum().clamp_min(1e-8))
+        expected.append((title.title_id, score))
+
+    got = {title_id: score for title_id, _offset, score, _margin in ranked}
+    for title_id, score in expected:
+        assert title_id in got
+        assert got[title_id] == pytest.approx(score, abs=1e-4)
 
 
 def test_the_margin_says_how_distinctive_a_match_is(tmp_path, catalogue_dir):
