@@ -144,14 +144,18 @@ and sent each one over the wire, in the request the app sends.
 
 | | |
 |---|---|
-| Synced correctly | **3,115 of 3,740 (89.2 percent)** |
+| Synced correctly | **3,115 of 3,493 (89.2 percent)** |
 | Synced to the wrong title | **0** |
 | Synced to the right title, wrong place | 60 (1.7 percent of the positives) |
-| Right answer offered as a suggestion | 288 (8.3 percent) |
+| Right answer offered as a suggestion | 288 (8.2 percent) |
 | Missed | 29 (0.8 percent) |
 | False matches on audio not in the catalogue | 5 of 247 (2.0 percent) |
 | Median response time | **0.73 s** |
 | Median offset error | 0.026 s |
+
+The percentages are of the clips that came from a title in the
+catalogue, which is how the harness reports them: 3,493 of the 3,740
+clips, the other 247 being audio that is not in it.
 
 By condition: clean 95.1 percent, TV speaker 95.0 percent, room 92.3
 percent, background noise at 10 dB 91.7 percent, and background noise
@@ -169,9 +173,9 @@ The same baseline, given a database built from the same 173 titles
 
 | | audfprint | this service |
 |---|---|---|
-| Synced correctly | 2,318 of 3,740 (66.4 percent) | **3,115 of 3,740 (89.2 percent)** |
+| Synced correctly | 2,318 of 3,492 (66.4 percent) | **3,115 of 3,493 (89.2 percent)** |
 | Synced to the wrong title | 33 (0.9 percent) | **0** |
-| Missed | 1,043 (27.9 percent) | **29 (0.8 percent)** |
+| Missed | 1,043 (29.9 percent) | **29 (0.8 percent)** |
 | False matches | 0 of 248 | 5 of 247 (2.0 percent) |
 | Median offset error | 0.006 s | 0.026 s |
 | Median response time | 0.48 s | 0.73 s |

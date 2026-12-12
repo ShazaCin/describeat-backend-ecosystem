@@ -109,7 +109,7 @@ scored again, through the [match service](../match-service), over
 
 | | |
 |---|---|
-| Synced correctly | **3,115 of 3,740 (89.2 percent)** |
+| Synced correctly | **3,115 of 3,493 (89.2 percent)** |
 | Synced to the wrong title | **0** |
 | Missed | 29 (0.8 percent) |
 | Median response time | **0.73 s** |
