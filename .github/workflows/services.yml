@@ -169,6 +169,14 @@ jobs:
           cache: pip
           cache-dependency-path: services/match-service/pyproject.toml
 
+      - name: Install ffmpeg
+        # The service decodes the recording with ffmpeg, and the tests
+        # make a real MP3 to post at it.
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ffmpeg
+          ffmpeg -version | head -1
+
       - name: Install the package
         # The service depends on the training service for the model and
         # the index, so it is installed from the checkout rather than

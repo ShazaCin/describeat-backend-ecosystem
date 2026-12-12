@@ -25,6 +25,11 @@ and it is small.
 
 ## Running it
 
+**ffmpeg has to be installed.** The service decodes the recording with
+it, and it decodes and resamples in one pass, which is most of a
+request's time. Without it the service falls back to a slower reader,
+and it cannot read MP3 at all on some platforms.
+
 ```bash
 export DESCRIBEAT_MATCH_MODEL=checkpoints/epoch-12.pt
 export DESCRIBEAT_MATCH_INDEX=checkpoints/index.pt

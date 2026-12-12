@@ -74,13 +74,16 @@ def _mp3_bytes(seconds: float = 1.0) -> bytes:
     """A real MP3, so the service decodes what it would really receive."""
     import subprocess
 
-    result = subprocess.run(
-        ["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error",
-         "-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}",
-         "-ac", "1", "-ar", "44100", "-b:a", "128k", "-f", "mp3", "-"],
-        capture_output=True,
-        timeout=120,
-    )
+    try:
+        result = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error",
+             "-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}",
+             "-ac", "1", "-ar", "44100", "-b:a", "128k", "-f", "mp3", "-"],
+            capture_output=True,
+            timeout=120,
+        )
+    except FileNotFoundError:
+        pytest.skip("ffmpeg is not available to make a test MP3.")
     if result.returncode != 0:
         pytest.skip("ffmpeg is not available to make a test MP3.")
     return result.stdout
