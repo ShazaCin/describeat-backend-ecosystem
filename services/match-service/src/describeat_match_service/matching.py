@@ -20,6 +20,8 @@ and the operator agree on what it was.
 from __future__ import annotations
 
 import hashlib
+import logging
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -31,6 +33,8 @@ from describeat_match_train.index import CatalogueIndex, match_clip_detailed
 from describeat_match_train.model import load_checkpoint
 
 from .catalogue import Catalogue
+
+LOGGER = logging.getLogger("describeat_match_service")
 
 #: The confidence at or above which the app syncs automatically. This is
 #: the value the app falls back to when the engine does not say, so
@@ -65,7 +69,14 @@ class Match:
 
 
 class Matcher:
-    """Answers sync requests from a trained model and a catalogue index."""
+    """Answers sync requests from a trained model and a catalogue index.
+
+    The index and the catalogue file can change while the service is
+    running — that is what happens when the fingerprinter adds a title —
+    so the matcher notices and reloads them. The model does not change:
+    a checkpoint is fixed for the life of the service, and a new one
+    means a new service.
+    """
 
     def __init__(
         self,
@@ -76,6 +87,8 @@ class Matcher:
         device: str = "cpu",
         confidence_check: float = DEFAULT_CONFIDENCE_CHECK,
         max_suggestions: int = 5,
+        index_path: Path | str | None = None,
+        catalogue_path: Path | str | None = None,
     ) -> None:
         self.model = model
         self.index = index
@@ -83,6 +96,15 @@ class Matcher:
         self.device = device
         self.confidence_check = confidence_check
         self.max_suggestions = max_suggestions
+
+        self._index_path = Path(index_path) if index_path else None
+        self._catalogue_path = Path(catalogue_path) if catalogue_path else None
+
+        # Guards the reload, so that only one thread reads the file at a
+        # time and a request sees either the old index or the new one.
+        self._reload_lock = threading.Lock()
+        self._index_stamp = _file_stamp(self._index_path)
+        self._catalogue_stamp = _file_stamp(self._catalogue_path)
 
     # -- loading ---------------------------------------------------------
 
@@ -116,7 +138,121 @@ class Matcher:
             catalogue,
             device=device,
             confidence_check=confidence_check,
+            index_path=index_path,
+            catalogue_path=catalogue_path,
         )
+
+    # -- reloading -------------------------------------------------------
+
+    def refresh_if_changed(self) -> bool:
+        """Reload the index and the catalogue if their files have changed.
+
+        Returns whether anything was reloaded.
+
+        The check is a stat, not a load: the index is large, and reading
+        it on every request would cost more than the matching does. The
+        size and the modification time are enough to tell whether the
+        file has been replaced.
+
+        A failed reload leaves the service with what it already had. A
+        corrupt file, an index from a different model, or a file caught
+        mid-write must not stop the service answering: the matcher keeps
+        serving with the index it has and says so in the log.
+        """
+        index_stamp = _file_stamp(self._index_path)
+        catalogue_stamp = _file_stamp(self._catalogue_path)
+
+        if index_stamp == self._index_stamp and catalogue_stamp == self._catalogue_stamp:
+            return False
+
+        with self._reload_lock:
+            # Another thread may have reloaded while this one waited.
+            index_stamp = _file_stamp(self._index_path)
+            catalogue_stamp = _file_stamp(self._catalogue_path)
+            if index_stamp == self._index_stamp and catalogue_stamp == self._catalogue_stamp:
+                return False
+
+            reloaded = False
+
+            if index_stamp != self._index_stamp:
+                if self._reload_index(index_stamp):
+                    reloaded = True
+
+            if catalogue_stamp != self._catalogue_stamp:
+                if self._reload_catalogue(catalogue_stamp):
+                    reloaded = True
+
+            return reloaded
+
+    def _reload_index(self, stamp: tuple[int, float] | None) -> bool:
+        """Read the index afresh and swap it in."""
+        if self._index_path is None:
+            return False
+        try:
+            index = CatalogueIndex.load(self._index_path, device=self.device)
+        except Exception:
+            LOGGER.exception(
+                "The catalogue index at %s could not be read. "
+                "The service is keeping the index it already has.",
+                self._index_path,
+            )
+            return False
+
+        if index.embedding_dim and index.embedding_dim != self._embedding_dim():
+            LOGGER.error(
+                "The catalogue index at %s has embeddings of %d dimensions, "
+                "but this model produces %d. The index was not loaded, and "
+                "the service is keeping the index it already has.",
+                self._index_path,
+                index.embedding_dim,
+                self._embedding_dim(),
+            )
+            return False
+
+        # The whole index is built before the reference is swapped, so a
+        # request either sees the old index or the new one.
+        self.index = index
+        self._index_stamp = stamp
+        LOGGER.info(
+            "Reloaded the catalogue index: %d title(s), %d patch(es).",
+            len(index.titles),
+            sum(title.patch_count for title in index.titles),
+        )
+        return True
+
+    def _reload_catalogue(self, stamp: tuple[int, float] | None) -> bool:
+        """Read the catalogue file afresh and swap it in."""
+        if self._catalogue_path is None:
+            return False
+        try:
+            catalogue = Catalogue.load(self._catalogue_path)
+        except Exception:
+            LOGGER.exception(
+                "The catalogue file at %s could not be read. "
+                "The service is keeping the catalogue it already has.",
+                self._catalogue_path,
+            )
+            return False
+
+        self.catalogue = catalogue
+        self._catalogue_stamp = stamp
+        LOGGER.info(
+            "Reloaded the catalogue file: %d title(s).", len(catalogue)
+        )
+        return True
+
+    def _embedding_dim(self) -> int:
+        """The dimension the model's embeddings have.
+
+        Read from the index rather than from the model, because the
+        model's output width is not something the matcher can ask for
+        without running it. The index says what it holds.
+        """
+        for title in self.index.titles:
+            embeddings = title.embeddings
+            if embeddings.dim() >= 2 and embeddings.shape[0]:
+                return int(embeddings.shape[1])
+        return 0
 
     # -- matching --------------------------------------------------------
 
@@ -191,6 +327,11 @@ class Matcher:
         is what the app shows the listener to choose from. Below both,
         the answer is a failure with a plain message.
         """
+        # The catalogue may have changed since the last request — that is
+        # what happens when the fingerprinter adds a title — so it is
+        # refreshed before the clip is matched against it.
+        self.refresh_if_changed()
+
         ranked = self.match_waveform(waveform)
 
         candidates = []
@@ -235,3 +376,23 @@ class Matcher:
 def sha1_of(payload: bytes) -> str:
     """The fingerprint of a request body, for logging."""
     return hashlib.sha1(payload).hexdigest()
+
+
+def _file_stamp(path: Path | str | None) -> tuple[int, float] | None:
+    """A cheap fingerprint of a file: its size and when it changed.
+
+    ``None`` means the file is not there, which is itself a change worth
+    noticing — a file that has gone away is not the same as a file that
+    was never there.
+
+    The modification time is compared as a float because on some
+    filesystems it has more precision than a whole second, and two
+    changes in the same second would otherwise look like one.
+    """
+    if path is None:
+        return None
+    try:
+        info = Path(path).stat()
+    except OSError:
+        return None
+    return info.st_size, info.st_mtime
