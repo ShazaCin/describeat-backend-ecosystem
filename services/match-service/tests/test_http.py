@@ -83,9 +83,9 @@ def _mp3_bytes(seconds: float = 1.0) -> bytes:
             timeout=120,
         )
     except FileNotFoundError:
-        pytest.skip("ffmpeg is not available to make a test MP3.")
+        pytest.skip("ffmpeg is not installed, so the test cannot make an MP3.")
     if result.returncode != 0:
-        pytest.skip("ffmpeg is not available to make a test MP3.")
+        pytest.skip("ffmpeg could not make an MP3 for the test.")
     return result.stdout
 
 

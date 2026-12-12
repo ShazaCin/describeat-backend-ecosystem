@@ -193,6 +193,25 @@ are watching the wrong thing. That is the argument for the app's 0.85
 default, and it is the number to argue about if the sync rate matters
 more to a deployment than the occasional wrong answer.
 
+### The app's own client code
+
+The numbers above come from the harness. The service was also driven by
+the app's own `t2sService.ts` request — the same URL template, the same
+`audio/mpeg` and `Content-Length` headers, the same `Authorization`
+header, the same body — with the app's own decision logic from
+`hooks/useStore.ts` applied to the answer.
+
+A clip of Oppenheimer came back as a match at 572.70 seconds with a
+confidence of 0.99, the title resolved through the app's own lookup by
+`titleId`, and the app would sync to it. A clip from a title that is
+**not** in the catalogue came back as suggestions with a confidence of
+0.11, so the app would offer them to the listener rather than sync to
+the wrong thing.
+
+That second case is the one worth having. The service answering is
+easy; the service knowing when it does not have the answer is what
+makes it safe to switch on.
+
 ## Known limits
 
 - **The model has to be trained on your content.** A checkpoint trained
