@@ -193,8 +193,45 @@ are watching the wrong thing. That is the argument for the app's 0.85
 default, and it is the number to argue about if the sync rate matters
 more to a deployment than the occasional wrong answer.
 
-### The app's own client code
+### Compared against a fingerprinting engine
 
+The harness can score two matchers against each other, and it was used
+to do exactly that. The baseline was **audfprint**, the landmark
+fingerprinting engine from Akesbi et al. (arXiv:2310.13388), given a
+database built from the same 24 titles and scored on the same 576 clips.
+
+| | audfprint | this service |
+|---|---|---|
+| Synced correctly | 366 of 576 (63.5 percent) | **520 of 576 (90.3 percent)** |
+| Synced to the wrong place | 8 of 576 (1.4 percent) | 3 of 576 (0.5 percent) |
+| Missed | 202 of 576 (35.1 percent) | 4 of 576 (0.7 percent) |
+| Median offset error | 0.01 s | 0.03 s |
+| Median response time | 0.18 s | 0.37 s |
+
+The harness's verdict is **pass**, with the sync rate up 26.7 points and
+a sign test of p = 0.000: the candidate newly synced 162 clips and lost
+8.
+
+The gain is largest exactly where it matters. Background noise at 0 dB
+went from 12.5 percent to 61.5 percent, a gain of 49 points, and noise
+at 10 dB went up 40.6 points. That is what training against realistic
+noise buys, and it is the opposite of what a fingerprinting engine does
+with noise.
+
+### One thing worth knowing about audfprint
+
+Its default time field is 14 bits, which is 16,384 frames — about 380
+seconds at its frame rate. That is enough for a song and **not enough
+for a film**: anything past 380 seconds aliases, so a clip from 572
+seconds into a title is reported at 192 seconds, silently and
+confidently. Building the database with `--maxtimebits 20` fixes it.
+
+This is the sort of thing that looks like a broken matcher and is not:
+the engine is working exactly as configured, and the configuration is
+wrong for the content. It is worth checking on any fingerprinting engine
+before believing a low score.
+
+### The app's own client code
 The numbers above come from the harness. The service was also driven by
 the app's own `t2sService.ts` request — the same URL template, the same
 `audio/mpeg` and `Content-Length` headers, the same `Authorization`

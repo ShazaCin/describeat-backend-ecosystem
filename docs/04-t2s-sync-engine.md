@@ -193,6 +193,10 @@ These tunings are deployment-specific. Run a calibration session with real recor
 
 **Recommendation for most self-hosters:** Start with Dejavu. It works, it's well-understood, and you can replace it later if you need higher accuracy.
 
+**A caveat about fingerprinting engines and long content.** The peak-paired engines store the time of each peak in a fixed-width field, and the default width is tuned for a song, not a film. audfprint's default is 14 bits, which is 16,384 frames — about 380 seconds at its frame rate. Anything past that aliases: a clip taken 572 seconds into a title is reported at 192 seconds, and the engine is confident about it, because it is working exactly as configured. Build the database with `--maxtimebits 20` for feature-length content, and check the equivalent setting on any engine you try. The symptom is a matcher that finds the right title and the wrong position, which looks like a bug in the matcher and is not.
+
+The [match service](../services/match-service) was measured against audfprint on the same recordings, through the [evaluation harness](../services/match-eval): 90.3 percent synced against audfprint's 63.5 percent, with fewer wrong syncs, and the difference concentrated in the noisy conditions where fingerprinting engines struggle most.
+
 ---
 
 ## How fingerprinting works (the pipeline)
