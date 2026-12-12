@@ -150,3 +150,47 @@ jobs:
 
       - name: Check the package builds
         run: python -m pip install --upgrade build && python -m build
+
+  match-service:
+    name: Match service
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/match-service
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: services/match-service/pyproject.toml
+
+      - name: Install ffmpeg
+        # The service decodes the recording with ffmpeg, and the tests
+        # make a real MP3 to post at it.
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ffmpeg
+          ffmpeg -version | head -1
+
+      - name: Install the package
+        # The service depends on the training service for the model and
+        # the index, so it is installed from the checkout rather than
+        # from an index.
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e "../match-train[dev]"
+          python -m pip install -e ".[dev]"
+
+      - name: Run the tests
+        # The tests run on the CPU on purpose: they check the contract
+        # with the app, not the speed, and a CPU-only runner keeps the
+        # job cheap.
+        run: python -m pytest tests/ -v
+
+      - name: Check the package builds
+        run: python -m pip install --upgrade build && python -m build

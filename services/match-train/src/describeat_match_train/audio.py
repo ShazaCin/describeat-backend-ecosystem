@@ -47,20 +47,32 @@ PATCH_STRIDE = 1_600
 def load_wav(path: Path | str, sample_rate: int = SAMPLE_RATE) -> np.ndarray:
     """Read an audio file as mono float32 samples at ``sample_rate``.
 
-    Uses soundfile for formats it understands and ffmpeg for everything
-    else, which is the same split the evaluation harness makes.
+    ffmpeg is used first, and soundfile is the fallback. That is the
+    other way round from what it looks like it should be, and the reason
+    is speed: ffmpeg resamples as it decodes, in one pass, whereas
+    soundfile hands back the samples at their original rate and they
+    then have to be resampled afterwards.
+
+    The resampler that does that job is written in Python, because it
+    has to work without scipy. On a ten-second recording at 44.1 kHz it
+    takes about three and a half seconds, which is most of a sync
+    request. ffmpeg does the same job in about eighty milliseconds, and
+    it decodes the formats the app actually sends — MP3 — as well.
     """
     path = Path(path)
-    try:
-        import soundfile as sf
 
-        data, rate = sf.read(str(path), dtype="float32", always_2d=True)
-        mono = data.mean(axis=1)
-        if rate != sample_rate:
-            mono = resample(mono, rate, sample_rate)
-        return mono.astype(np.float32, copy=False)
-    except Exception:
+    try:
         return _load_with_ffmpeg(path, sample_rate)
+    except Exception:
+        pass
+
+    import soundfile as sf
+
+    data, rate = sf.read(str(path), dtype="float32", always_2d=True)
+    mono = data.mean(axis=1)
+    if rate != sample_rate:
+        mono = resample(mono, rate, sample_rate)
+    return mono.astype(np.float32, copy=False)
 
 
 def _load_with_ffmpeg(path: Path, sample_rate: int) -> np.ndarray:
