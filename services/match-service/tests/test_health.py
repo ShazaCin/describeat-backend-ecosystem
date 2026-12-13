@@ -234,3 +234,92 @@ def test_the_entry_point_builds_the_application_on_first_use(monkeypatch):
 
     # One build, two requests: the model is not loaded twice.
     assert len(built) == 1
+
+
+# -- a service that could not be built ----------------------------------
+
+
+def test_a_missing_model_answers_503_rather_than_crashing(monkeypatch):
+    """A model that is named but not there must not kill the worker.
+
+    This is what a container looks like when the artifacts were not
+    mounted. The service is fine; the artifact is not. A worker that
+    dies on the first request gives a health check no answer at all,
+    which is indistinguishable from a broken deployment.
+    """
+    from describeat_match_service import app as module
+
+    def fake_build():
+        raise RuntimeError("Set DESCRIBEAT_MATCH_MODEL to the checkpoint to use.")
+
+    monkeypatch.setattr(module, "_application_from_environment", fake_build)
+
+    lazy = module._LazyApplication()
+    status, body = _call(lazy)
+
+    assert status == 503
+    assert body["status"] == "FAILED"
+    assert body["problems"]
+
+
+def test_an_unreadable_model_answers_503_rather_than_crashing(monkeypatch):
+    """A file that is named but missing raises out of the loader.
+
+    ``FileNotFoundError`` is not the ``RuntimeError`` the builder
+    raises for a missing setting, so it would otherwise escape and
+    take the worker with it.
+    """
+    from describeat_match_service import app as module
+
+    def fake_build():
+        raise FileNotFoundError(2, "No such file", "/data/model.pt")
+
+    monkeypatch.setattr(module, "_application_from_environment", fake_build)
+
+    lazy = module._LazyApplication()
+    status, body = _call(lazy)
+
+    assert status == 503
+    assert "model.pt" in body["message"]
+
+
+def test_a_service_that_could_not_be_built_still_answers_every_request(monkeypatch):
+    """The failure is remembered, so the second request does not retry.
+
+    Retrying the load on every request would spend a GPU second on
+    every health check, for a service that is known not to be ready.
+    """
+    from describeat_match_service import app as module
+
+    attempts = []
+
+    def fake_build():
+        attempts.append(1)
+        raise RuntimeError("no model")
+
+    monkeypatch.setattr(module, "_application_from_environment", fake_build)
+
+    lazy = module._LazyApplication()
+
+    first_status, _ = _call(lazy)
+    second_status, _ = _call(lazy)
+
+    assert first_status == 503
+    assert second_status == 503
+    assert len(attempts) == 1
+
+
+def test_a_service_that_could_not_be_built_answers_a_sync_request_too(monkeypatch):
+    """A sync request gets the same answer, not a crash."""
+    from describeat_match_service import app as module
+
+    def fake_build():
+        raise RuntimeError("no index")
+
+    monkeypatch.setattr(module, "_application_from_environment", fake_build)
+
+    lazy = module._LazyApplication()
+    status, body = _call(lazy, path="/t2s/sync", method="POST")
+
+    assert status == 503
+    assert body["status"] == "FAILED"

@@ -341,6 +341,19 @@ def _application_from_environment() -> SyncApplication:
     except RuntimeError as error:
         LOGGER.error("The service cannot start: %s", error)
         raise
+    except (OSError, ValueError) as error:
+        # A model or an index that is named but not there, or that is
+        # there but cannot be read, raises out of the loader rather
+        # than the RuntimeError above. Left alone, that would kill the
+        # worker on its first request, and a container that dies on
+        # being asked for its health check looks the same as a
+        # container that is broken. It is not: the service is fine, the
+        # artifact is not.
+        #
+        # So it becomes a RuntimeError with the reason attached, and
+        # the health endpoint can report it.
+        LOGGER.error("The service cannot start: %s", error)
+        raise RuntimeError(str(error)) from error
 
 
 class _LazyApplication:
@@ -360,16 +373,60 @@ class _LazyApplication:
 
     def __init__(self) -> None:
         self._application: SyncApplication | None = None
+        self._failure: str | None = None
 
     def __call__(
         self,
         environ: dict[str, Any],
         start_response: Callable[[str, list[tuple[str, str]]], Any],
     ) -> Iterable[bytes]:
+        if self._application is None and self._failure is None:
+            try:
+                self._application = _application_from_environment()
+            except RuntimeError as error:
+                # The service could not be built. It must still answer,
+                # because a health check that gets no answer at all
+                # cannot tell "not ready yet" from "broken", and only
+                # the second is worth restarting.
+                self._failure = str(error)
+            except (OSError, ValueError) as error:
+                # The artifact is named but not there, or not readable.
+                # The builder turns this into a RuntimeError, but the
+                # catch belongs here too: anything that replaces the
+                # builder can raise it, and the point of this class is
+                # that the service always answers.
+                self._failure = str(error)
         if self._application is None:
-            self._application = _application_from_environment()
+            return _unhealthy(start_response, self._failure or "unknown")
         return self._application(environ, start_response)
 
 
 #: The WSGI application, for a server that imports it by name.
 application = _LazyApplication()
+
+
+def _unhealthy(
+    start_response: Callable[[str, list[tuple[str, str]]], Any],
+    reason: str,
+) -> list[bytes]:
+    """Answer a request from a service that could not be built.
+
+    The shape matches the health endpoint's own answer, so a load
+    balancer reads the same thing either way: a status, and the reason
+    it is not ready.
+    """
+    body = json.dumps(
+        {
+            "status": "FAILED",
+            "problems": [reason],
+            "message": "The service could not be built: " + reason,
+        }
+    ).encode("utf-8")
+    start_response(
+        _status_line(503),
+        [
+            ("Content-Type", "application/json"),
+            ("Content-Length", str(len(body))),
+        ],
+    )
+    return [body]
