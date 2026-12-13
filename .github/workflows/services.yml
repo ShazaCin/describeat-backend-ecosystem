@@ -194,3 +194,45 @@ jobs:
 
       - name: Check the package builds
         run: python -m pip install --upgrade build && python -m build
+
+  match-fingerprint:
+    name: Match fingerprinter service
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/match-fingerprint
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: services/match-fingerprint/pyproject.toml
+
+      - name: Install ffmpeg
+        # The fingerprinter decodes the reference audio with ffmpeg.
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ffmpeg
+          ffmpeg -version | head -1
+
+      - name: Install the package
+        # The service depends on the training service for the model and
+        # the index, so it is installed from the checkout rather than
+        # from an index.
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e "../match-train[dev]"
+          python -m pip install -e ".[dev]"
+
+      - name: Run the tests
+        # The tests run on the CPU on purpose: they check the
+        # bookkeeping and the safety of the write, not the speed.
+        run: python -m pytest tests/ -v
+
+      - name: Check the package builds
+        run: python -m pip install --upgrade build && python -m build
