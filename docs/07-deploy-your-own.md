@@ -207,10 +207,18 @@ megabytes per hundred titles, and measure against your own catalogue
 before sizing the instance.
 
 **Deployment:** Run 2-4 instances behind a load balancer, each holding
-the same index in memory. The index is loaded at startup, so adding a
-title means restarting the instances. A reload on change is being
-worked on; until it lands, plan a restart into the process for adding
-a title.
+the same index in memory. The index is loaded at startup, and the
+service reloads it when the file changes, so adding a title does not
+mean restarting the instances.
+
+The reload watches the index and the catalogue for a change in their
+size or modification time, and reads the new one only when there is
+one. A reload that fails leaves the service with the index it already
+had, rather than with none.
+
+For the reload to work, the instances have to see the same file that
+the fingerprinter writes — so it must be a shared volume, or a bucket
+the service watches, rather than a file inside one container.
 
 #### Fingerprinter (on-demand)
 
