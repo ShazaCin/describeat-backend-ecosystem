@@ -48,7 +48,9 @@ The original production deployment uses two services, not one. The reason is eco
 └─────────────────────────────────────────┘
 ```
 
-**The matcher is never blocked by the fingerprinter.** They share the hash database, but they don't share a process. Adding a new title to the hash database does not require restarting the matcher; it does require the matcher to refresh its in-memory cache (handled by periodic reload or SIGHUP, depending on your setup).
+**The matcher is never blocked by the fingerprinter.** They share the hash database, but they don't share a process. Adding a new title to the hash database does not require restarting the matcher; it does require the matcher to refresh its in-memory cache.
+
+In the [match service](../services/match-service) that refresh is implemented: the matcher stats the index and the catalogue file on each request and reloads them when they have changed. The check is a stat rather than a load, because the index is large and reading it per request would cost more than the matching does. A reload that fails — a corrupt file, an index from a different model, a file caught mid-write — leaves the service serving with the index it already had.
 
 ---
 

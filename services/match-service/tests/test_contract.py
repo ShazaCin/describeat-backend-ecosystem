@@ -8,6 +8,7 @@ sync that never happens, and nothing says so.
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -117,6 +118,13 @@ class _StubMatcher(Matcher):
         self.index = None
         self.model = None
         self.device = "cpu"
+
+        # There are no files to reload from, so the reload does nothing.
+        self._index_path = None
+        self._catalogue_path = None
+        self._index_stamp = None
+        self._catalogue_stamp = None
+        self._reload_lock = threading.Lock()
 
     def match_waveform(self, waveform):
         return self._ranked
