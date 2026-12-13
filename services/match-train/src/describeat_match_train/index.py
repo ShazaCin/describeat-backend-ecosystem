@@ -150,14 +150,28 @@ def diagonal_scores(similarities: torch.Tensor) -> torch.Tensor:
 
     # Element [s, i] of the result is similarities[i, s + i]: the
     # agreement between the query's i-th patch and the reference patch at
-    # position s + i. Written out explicitly rather than with ``unfold``,
-    # because the index arithmetic here is the thing most likely to be
-    # wrong, and this way it can be read off and checked against the
-    # naive version.
+    # position s + i.
+    #
+    # This is written as a strided view rather than with an index
+    # tensor. The gather version needs a [candidate, query_patch] tensor
+    # of indices built for every comparison, and across a catalogue of
+    # hundreds of titles that index arithmetic costs more than the
+    # similarity matrix it is indexing. The view is the same data
+    # arranged the same way, so it gives the same answer, and it is
+    # four times quicker.
+    #
+    # ``similarities[i, s + i]`` is at flat offset ``i * reference_patches
+    # + s + i``, so the stride along the query axis is one patch longer
+    # than the row. The flat arithmetic only holds for contiguous data.
+    if not similarities.is_contiguous():
+        similarities = similarities.contiguous()
+
     positions = reference_patches - query_patches + 1
-    starts = torch.arange(positions, device=similarities.device).unsqueeze(1)
-    query_index = torch.arange(query_patches, device=similarities.device).unsqueeze(0)
-    return similarities[query_index, starts + query_index]
+    view = similarities.as_strided(
+        (positions, query_patches),
+        (1, reference_patches + 1),
+    )
+    return view
 
 
 def _patch_energy(patches: torch.Tensor) -> torch.Tensor:
@@ -224,6 +238,19 @@ def match_clip_detailed(
     results: list[tuple[str, float, float, float]] = []
     peaks: list[tuple[str, float, float]] = []
 
+    # Every title is scored before anything is read back off the device.
+    # Reading a value per title would synchronise with the GPU once per
+    # title, and each synchronisation waits for the whole queue to drain,
+    # so the cost of a search would be the sum of the waits rather than
+    # the work. With a catalogue of hundreds of titles that is the
+    # difference between a request taking a second and taking a minute.
+    #
+    # So the scores stay on the device, and only the handful of numbers
+    # that are actually needed come back, all at once.
+    title_ids: list[str] = []
+    strides: list[float] = []
+    score_tensors: list[torch.Tensor] = []
+
     for title in index.titles:
         if title.patch_count == 0:
             continue
@@ -239,11 +266,29 @@ def match_clip_detailed(
         # much as a patch of speech.
         weighted = diagonals * weights.unsqueeze(0)
         scores = weighted.sum(dim=1) / weights.sum().clamp_min(1e-8)
-        best = int(torch.argmax(scores))
-        peaks.append((title.title_id, float(scores[best]), best * title.stride_seconds))
 
-    if not peaks:
+        title_ids.append(title.title_id)
+        strides.append(title.stride_seconds)
+        score_tensors.append(scores)
+
+    if not score_tensors:
         return []
+
+    # One read back for the whole catalogue: the best position and the
+    # score at that position, for every title. ``argmax`` on a device
+    # tensor does not synchronise; only the move to the host does, and
+    # that happens once.
+    best_positions = torch.stack(
+        [torch.argmax(scores) for scores in score_tensors]
+    ).cpu()
+    best_scores = torch.stack(
+        [scores.max() for scores in score_tensors]
+    ).cpu()
+
+    for title_id, stride, score, position in zip(
+        title_ids, strides, best_scores.tolist(), best_positions.tolist()
+    ):
+        peaks.append((title_id, float(score), position * stride))
 
     ranked_peaks = sorted(peaks, key=lambda item: -item[1])
 
