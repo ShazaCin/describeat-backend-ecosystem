@@ -173,36 +173,73 @@ Use Apollo Server, GraphQL Yoga, or similar. Implement the resolvers, auth, and 
 
 #### Matcher (always-on)
 
-**For Dejavu-based:**
+**The matcher in this repository:**
 
-```dockerfile
-FROM python:3.11-slim
-
-RUN pip install dejavu-python flask gunicorn
-
-COPY matcher.py /app/matcher.py
-COPY fingerprints/ /app/fingerprints/
-
-WORKDIR /app
-
-CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "2", "matcher:app"]
+```bash
+docker build -f services/match-service/Dockerfile -t describeat-match .
+docker run --rm -p 5000:5000 \
+  -v /srv/catalogue:/data:ro \
+  -e DESCRIBEAT_MATCH_MODEL=/data/model.pt \
+  -e DESCRIBEAT_MATCH_INDEX=/data/index.pt \
+  -e DESCRIBEAT_MATCH_CATALOGUE=/data/catalogue.json \
+  describeat-match
 ```
 
-The matcher loads the fingerprint database at startup. Memory usage depends on the size of your catalogue (~1 GB per 1000 AD tracks).
+The image holds the code, not the catalogue. The model, the index and
+the catalogue file are mounted, because they are deployment artifacts
+and they change whenever the catalogue grows. Baking them in would
+mean a new image for every new title.
 
-**For commercial library:** Follow the vendor's deployment guide. The pattern is the same — a stateless HTTP service that takes audio in, returns a match out.
+**The health check** is `GET /health`. It answers 200 when the service
+can do its job and 503 when it cannot, and it says why in the body:
 
-**Deployment:** Run 2-4 instances behind a load balancer. Each instance holds the same fingerprint database in memory. The load balancer distributes requests across instances.
+```json
+{"status": "FAILED", "titles": 0, "problems": ["The catalogue index holds no titles."]}
+```
+
+Point the load balancer at that path rather than at `/`. A service
+that is running with an empty index is alive and useless, and a health
+check that says "fine" for it sends real listener requests into it.
+
+**Memory** is dominated by the index, which the service holds in
+memory: 484,781 patches for 173 titles. Budget for roughly a hundred
+megabytes per hundred titles, and measure against your own catalogue
+before sizing the instance.
+
+**Deployment:** Run 2-4 instances behind a load balancer, each holding
+the same index in memory. The index is loaded at startup, so adding a
+title means restarting the instances. A reload on change is being
+worked on; until it lands, plan a restart into the process for adding
+a title.
 
 #### Fingerprinter (on-demand)
 
-Same image as the matcher, but with a different entry point. The fingerprinter is triggered by an event (S3 upload, scheduled task, etc.).
+Same image as the matcher, but with a different entry point — the
+fingerprinter is a command, not a server:
+
+```bash
+docker run --rm -v /srv/catalogue:/data \
+  describeat-match \
+  describeat-match-fingerprint add \
+    --title-id oppenheimer \
+    --reference /data/reference/oppenheimer.wav \
+    --model /data/model.pt \
+    --index /data/index.pt \
+    --catalogue /data/catalogue.json \
+    --title-uuid 2b237778-288a-4b05-b075-798804d26537 \
+    --song-id 42
+```
+
+The fingerprinter writes the index atomically, so a matcher reading it
+while it is written sees either the old index or the new one.
 
 **For AWS Fargate:** Set desired count to 0. Use a Lambda to start a new task when needed; the task scales back to 0 after processing.
 
 **For Kubernetes:** Use a Job or Deployment with HPA. Set min replicas to 0.
 
 **For a simple server:** Run on a small instance. Trigger via cron or webhook. Scale manually if needed.
+
+**For Dejavu-based or a commercial library:** Follow that engine's own deployment guide. The pattern is the same — a stateless HTTP service that takes audio in and returns a match out.
 
 ---
 

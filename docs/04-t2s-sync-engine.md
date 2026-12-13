@@ -186,18 +186,28 @@ You have three options. The original production deployment used a closed-source 
 
 These tunings are deployment-specific. Run a calibration session with real recordings of your content before going live.
 
-### Option 3: Build your own
+### Option 3: The trained matcher in this repository
+
+- **Accuracy:** Highest of the three on noisy real-world audio, because it is the only one that is *trained* against it. Measured at 173 titles and 3,740 clips: 89.2 percent synced, **no clip ever synced to the wrong title**, against audfprint's 66.4 percent with 33 wrong titles. Under background noise as loud as the programme it syncs 71.7 percent of clips where audfprint syncs 7.2 percent.
+- **Cost:** No licensing fees. A GPU is needed to *train* the model; serving it is a CPU or GPU process.
+- **License:** AGPL-3.0-only.
+- **Setup:** [`services/match-service`](../services/match-service) is the service, and there is a [Dockerfile](../services/match-service/Dockerfile) for it.
+- **Best for:** Self-hosted deployments that need to match through noise, and anyone who wants to add titles without rebuilding a fingerprint database.
+
+**What it costs to run:** The model and the index are deployment artifacts. The index grows with the catalogue — 484,781 patches for 173 titles — and the service holds it in memory, so budget for that. The fingerprinter adds a title in seconds without re-embedding the rest.
+
+### Option 4: Build your own
 
 - **Accuracy:** Depends on your investment.
 - **Cost:** Engineering time (weeks to months for a basic implementation).
 - **License:** Yours.
 - **Best for:** Research projects, very specific tuning needs, or if you have a strong opinion about the algorithm.
 
-**Recommendation for most self-hosters:** Start with Dejavu. It works, it's well-understood, and you can replace it later if you need higher accuracy.
+**Recommendation for most self-hosters:** Use the trained matcher in this repository if you can train one on your own content — it is the only option here that has been measured against real noisy audio, and it is the only one that can add a title without rebuilding anything. Start with Dejavu if you want something that runs without training anything and your content is clean.
 
 **A caveat about fingerprinting engines and long content.** The peak-paired engines store the time of each peak in a fixed-width field, and the default width is tuned for a song, not a film. audfprint's default is 14 bits, which is 16,384 frames — about 380 seconds at its frame rate. Anything past that aliases: a clip taken 572 seconds into a title is reported at 192 seconds, and the engine is confident about it, because it is working exactly as configured. Build the database with `--maxtimebits 20` for feature-length content, and check the equivalent setting on any engine you try. The symptom is a matcher that finds the right title and the wrong position, which looks like a bug in the matcher and is not.
 
-The [match service](../services/match-service) was measured against audfprint on the same recordings, through the [evaluation harness](../services/match-eval): 90.3 percent synced against audfprint's 63.5 percent, with fewer wrong syncs, and the difference concentrated in the noisy conditions where fingerprinting engines struggle most.
+The [match service](../services/match-service) was measured against audfprint on the same recordings, through the [evaluation harness](../services/match-eval): at 173 titles and 3,740 clips, 89.2 percent synced against audfprint's 66.4 percent, with no wrong titles at all against audfprint's 33, and the difference concentrated in the noisy conditions where fingerprinting engines struggle most.
 
 ---
 

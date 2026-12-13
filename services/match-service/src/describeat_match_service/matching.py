@@ -256,6 +256,44 @@ class Matcher:
 
     # -- matching --------------------------------------------------------
 
+    def health(self) -> tuple[bool, dict[str, Any]]:
+        """Whether the service can answer a sync request, and why.
+
+        A load balancer asks this before it sends any work. The
+        answer has to be about the service's ability to do its job,
+        not about whether the process is alive: a process running with
+        no index, or with a model that failed to load, is alive and
+        useless.
+
+        The check is cheap on purpose. It reads what is already in
+        memory rather than loading anything, because a health check
+        that loads the model would cost a GPU second on every probe.
+        """
+        details: dict[str, Any] = {
+            "device": self.device,
+            "titles": len(self.index.titles),
+            "patches": sum(title.patch_count for title in self.index.titles),
+            "confidence_check": self.confidence_check,
+        }
+
+        problems: list[str] = []
+        if self.model is None:
+            problems.append("The model is not loaded.")
+        if not self.index.titles:
+            problems.append("The catalogue index holds no titles.")
+        if self.index.embedding_dim and self.model is not None:
+            expected = getattr(
+                getattr(self.model, "config", None), "embedding_dim", None
+            )
+            if expected and expected != self.index.embedding_dim:
+                problems.append(
+                    "The model and the index were built by different "
+                    "checkpoints and cannot be used together."
+                )
+
+        details["problems"] = problems
+        return not problems, details
+
     def match_waveform(self, waveform: np.ndarray) -> list[tuple[str, float, float]]:
         """Rank the catalogue against a waveform.
 

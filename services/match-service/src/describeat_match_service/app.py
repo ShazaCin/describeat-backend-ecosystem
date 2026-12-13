@@ -93,6 +93,9 @@ class SyncApplication:
         path = environ.get("PATH_INFO", "/").rstrip("/") or "/"
         method = environ.get("REQUEST_METHOD", "GET").upper()
 
+        if path == "/health":
+            return self._health(start_response)
+
         if path != "/t2s/sync":
             return self._json(start_response, 404, {"status": "FAILED", "message": "Not found."})
 
@@ -203,6 +206,29 @@ class SyncApplication:
             return None
         return body
 
+    def _health(
+        self, start_response: Callable[[str, list[tuple[str, str]]], Any]
+    ) -> list[bytes]:
+        """Answer a health check.
+
+        A load balancer asks whether the service is up before it sends
+        it any work, and it needs the answer to mean something. Two
+        things can be wrong and neither shows up in a plain "the
+        process is running" check: the model may not have loaded, and
+        the index may be missing. Both mean the service cannot answer a
+        sync request, so both belong in the answer.
+
+        The response is deliberately plain JSON rather than the app's
+        envelope, because a health check is not a sync request and the
+        app's parser has no reason to understand it.
+        """
+        healthy, details = self.matcher.health()
+        return self._json(
+            start_response,
+            200 if healthy else 503,
+            {"status": "OK" if healthy else "FAILED", **details},
+        )
+
     @staticmethod
     def _json(
         start_response: Callable[[str, list[tuple[str, str]]], Any],
@@ -295,3 +321,55 @@ def build_from_environment() -> SyncApplication:
         )
 
     return SyncApplication(matcher)
+
+
+def _application_from_environment() -> SyncApplication:
+    """Build the application, or explain why it cannot be built.
+
+    A WSGI server imports its application as a module attribute, so
+    this is the entry point gunicorn, uvicorn and the Lambda adapters
+    all use::
+
+        gunicorn describeat_match_service.app:application
+
+    The application is built once, when the module is imported, because
+    loading the model is expensive and every worker would otherwise do
+    it on its first request instead.
+    """
+    try:
+        return build_from_environment()
+    except RuntimeError as error:
+        LOGGER.error("The service cannot start: %s", error)
+        raise
+
+
+class _LazyApplication:
+    """The WSGI application, built the first time it is called.
+
+    A WSGI server imports the application by name, so the attribute has
+    to exist at import time. Building it there would mean every
+    importer — a test, a script, a documentation tool — loads the
+    model, and fails if the model is not there.
+
+    So the attribute is a stand-in that builds the real application on
+    the first request and then keeps it. A server that fails to start
+    says so on its first request rather than on its import, which is
+    the wrong way round for a deployment: the error arrives after the
+    health check has already been asked for.
+    """
+
+    def __init__(self) -> None:
+        self._application: SyncApplication | None = None
+
+    def __call__(
+        self,
+        environ: dict[str, Any],
+        start_response: Callable[[str, list[tuple[str, str]]], Any],
+    ) -> Iterable[bytes]:
+        if self._application is None:
+            self._application = _application_from_environment()
+        return self._application(environ, start_response)
+
+
+#: The WSGI application, for a server that imports it by name.
+application = _LazyApplication()

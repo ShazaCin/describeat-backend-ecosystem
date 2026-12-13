@@ -195,6 +195,45 @@ jobs:
       - name: Check the package builds
         run: python -m pip install --upgrade build && python -m build
 
+      - name: Check the container image builds
+        # The Dockerfile is the deployment path, and a Dockerfile that
+        # does not build is a deployment that does not work. The build
+        # pulls torch, so it is the slowest thing in this job.
+        #
+        # The context is the repository root, not the service
+        # directory: the image installs the training service from the
+        # checkout, because it is not published.
+        working-directory: .
+        run: |
+          docker build \
+            --file services/match-service/Dockerfile \
+            --tag describeat-match:ci \
+            .
+
+      - name: Check the container serves
+        # The image has to start and answer, not just build. Without a
+        # model or an index the service starts but cannot match, so the
+        # check is that the container answers at all — the unhealthy
+        # answer is the correct one here.
+        working-directory: .
+        run: |
+          docker run --rm --detach --name match-ci \
+            --publish 8080:5000 \
+            describeat-match:ci
+          for attempt in $(seq 1 30); do
+            status=$(curl --silent --output /dev/null --write-out "%{http_code}" \
+              http://127.0.0.1:8080/health || true)
+            if [ "$status" = "200" ] || [ "$status" = "503" ]; then
+              echo "The container answered its health check with $status."
+              curl --silent http://127.0.0.1:8080/health
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "The container never answered its health check."
+          docker logs match-ci
+          exit 1
+
   match-fingerprint:
     name: Match fingerprinter service
     runs-on: ubuntu-latest
