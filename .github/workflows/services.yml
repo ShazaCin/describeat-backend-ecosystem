@@ -169,6 +169,27 @@ jobs:
           cache: pip
           cache-dependency-path: services/match-service/pyproject.toml
 
+      - name: Use a mirror for Docker Hub
+        # Docker Hub allows a hundred anonymous pulls an hour per
+        # address. The addresses of the CI runners are shared and
+        # frequently exhausted, and the pull then fails with "401
+        # Unauthorized" or "429 Too Many Requests" on the base image —
+        # which reads like a broken Dockerfile and is not one.
+        #
+        # Google runs a pull-through cache of Docker Hub that is not
+        # rate limited this way, and it serves the identical image: the
+        # digest of python:3.11-slim through the mirror is the same
+        # digest as through Docker Hub. Configuring it as a mirror means
+        # the Dockerfile stays the same and the image is the same.
+        run: |
+          sudo tee /etc/docker/daemon.json > /dev/null <<'EOF'
+          {
+            "registry-mirrors": ["https://mirror.gcr.io"]
+          }
+          EOF
+          sudo systemctl restart docker
+          docker info --format '{{json .RegistryConfig.Mirrors}}'
+
       - name: Install ffmpeg
         # The service decodes the recording with ffmpeg, and the tests
         # make a real MP3 to post at it.
@@ -203,28 +224,12 @@ jobs:
         # The context is the repository root, not the service
         # directory: the image installs the training service from the
         # checkout, because it is not published.
-        #
-        # The build is retried, because pulling the base image can fail
-        # for a reason that has nothing to do with this repository.
-        # Docker Hub allows a hundred anonymous pulls an hour per
-        # address, and the addresses of the CI runners are shared and
-        # frequently exhausted. The failure reads as "401 Unauthorized"
-        # on python:3.11-slim, which looks like a broken Dockerfile and
-        # is not one. Retrying gets past it.
         working-directory: .
         run: |
-          for attempt in 1 2 3 4 5; do
-            if docker build \
-              --file services/match-service/Dockerfile \
-              --tag describeat-match:ci \
-              .; then
-              exit 0
-            fi
-            echo "The build failed. Trying again in 30 seconds."
-            sleep 30
-          done
-          echo "The image did not build after five attempts."
-          exit 1
+          docker build \
+            --file services/match-service/Dockerfile \
+            --tag describeat-match:ci \
+            .
 
       - name: Check the container serves
         # The image has to start and answer, not just build. Without a
