@@ -203,12 +203,28 @@ jobs:
         # The context is the repository root, not the service
         # directory: the image installs the training service from the
         # checkout, because it is not published.
+        #
+        # The build is retried, because pulling the base image can fail
+        # for a reason that has nothing to do with this repository.
+        # Docker Hub allows a hundred anonymous pulls an hour per
+        # address, and the addresses of the CI runners are shared and
+        # frequently exhausted. The failure reads as "401 Unauthorized"
+        # on python:3.11-slim, which looks like a broken Dockerfile and
+        # is not one. Retrying gets past it.
         working-directory: .
         run: |
-          docker build \
-            --file services/match-service/Dockerfile \
-            --tag describeat-match:ci \
-            .
+          for attempt in 1 2 3 4 5; do
+            if docker build \
+              --file services/match-service/Dockerfile \
+              --tag describeat-match:ci \
+              .; then
+              exit 0
+            fi
+            echo "The build failed. Trying again in 30 seconds."
+            sleep 30
+          done
+          echo "The image did not build after five attempts."
+          exit 1
 
       - name: Check the container serves
         # The image has to start and answer, not just build. Without a
