@@ -52,6 +52,8 @@ The original production deployment uses two services, not one. The reason is eco
 
 In the [match service](../services/match-service) that refresh is implemented: the matcher stats the index and the catalogue file on each request and reloads them when they have changed. The check is a stat rather than a load, because the index is large and reading it per request would cost more than the matching does. A reload that fails — a corrupt file, an index from a different model, a file caught mid-write — leaves the service serving with the index it already had.
 
+**The catalogue file is reloaded before the index, and the fingerprinter writes it before the index too.** The two are read together and the answer comes from the catalogue file, so a title in the index that the catalogue file does not describe yet would be answered with the index key instead of the app's title id — which the app cannot resolve, so the sync would land nowhere without anything having failed. Keeping the catalogue file at least as new as the index removes that window. The gap the other way round is harmless: a title the index does not know about yet cannot be matched.
+
 ---
 
 ## How matching works

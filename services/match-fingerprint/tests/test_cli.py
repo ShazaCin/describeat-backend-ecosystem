@@ -113,6 +113,84 @@ def test_add_updates_the_catalogue_file(capsys, checkpoint, index_path, referenc
     assert entry["name"] == "Title Three"
 
 
+def test_the_catalogue_file_is_written_before_the_index(
+    capsys, monkeypatch, checkpoint, index_path, reference_dir, tmp_path
+):
+    """The order of the two writes matters, and it is not obvious.
+
+    The matcher answers with the title id from the catalogue file. If
+    the index were written first there would be a moment when the
+    matcher knew a title that the catalogue file did not describe, and
+    it would answer with the index key as the title id. The app looks
+    a title up by its title id, so it would find nothing, and the sync
+    would land nowhere without anything failing.
+    """
+    catalogue_path = tmp_path / "catalogue.json"
+    catalogue_path.write_text(json.dumps({"titles": {}}), encoding="utf-8")
+
+    new_reference = reference_dir / "title-3.wav"
+    new_reference.write_bytes((reference_dir / "title-0.wav").read_bytes())
+
+    # What the catalogue file held at the moment the index was written.
+    seen = {}
+
+    from describeat_match_fingerprint import fingerprinter
+
+    original = fingerprinter.add_title
+
+    def watched(*args, **kwargs):
+        seen["catalogue_at_index_write"] = json.loads(
+            catalogue_path.read_text(encoding="utf-8")
+        )
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(fingerprinter, "add_title", watched)
+
+    code = main([
+        "add",
+        "--title-id", "title-3",
+        "--reference", str(new_reference),
+        "--model", str(checkpoint),
+        "--index", str(index_path),
+        "--catalogue", str(catalogue_path),
+        "--title-uuid", "2b237778-288a-4b05-b075-798804d26537",
+    ])
+
+    assert code == 0
+    # The title was already described by the catalogue file by the time
+    # the index was written.
+    assert "title-3" in seen["catalogue_at_index_write"]["titles"]
+
+
+def test_a_failed_add_leaves_the_catalogue_file_alone(
+    capsys, checkpoint, index_path, reference_dir, tmp_path
+):
+    """The catalogue file and the index must agree on which titles exist.
+
+    The catalogue file is written first, so a failure has to put it
+    back. Otherwise the catalogue file would name a title that the
+    index does not have, and the two would disagree about what the
+    service knows.
+    """
+    catalogue_path = tmp_path / "catalogue.json"
+    catalogue_path.write_text(json.dumps({"titles": {}}), encoding="utf-8")
+
+    # A reference that does not exist, so the fingerprinting fails.
+    code = main([
+        "add",
+        "--title-id", "title-3",
+        "--reference", str(reference_dir / "not-here.wav"),
+        "--model", str(checkpoint),
+        "--index", str(index_path),
+        "--catalogue", str(catalogue_path),
+        "--title-uuid", "2b237778-288a-4b05-b075-798804d26537",
+    ])
+
+    assert code == 2
+    payload = json.loads(catalogue_path.read_text(encoding="utf-8"))
+    assert payload["titles"] == {}, "the catalogue file was not put back"
+
+
 def test_a_new_title_needs_a_title_uuid(capsys, checkpoint, index_path, reference_dir, tmp_path):
     """Without a title id the listener's app cannot find the title."""
     catalogue_path = tmp_path / "catalogue.json"

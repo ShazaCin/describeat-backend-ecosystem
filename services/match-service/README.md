@@ -119,6 +119,15 @@ this file is still matchable, but it is answered with its index key as
 the title id, which the app will not resolve. The service says so when
 it starts, because a missing title is otherwise a silent failure.
 
+**The catalogue file is never behind the index.** The two are read
+together, and the answer comes from this file, so a title in the index
+that this file does not describe yet would be answered with the wrong
+id. The fingerprinter therefore writes this file before the index, and
+the service reloads it before the index. The gap that leaves is
+harmless: a title in this file that the index does not know about yet
+cannot be matched, which is what a title that has not arrived should
+look like.
+
 ## Checking a deployment
 
 ```bash

@@ -224,6 +224,11 @@ def build_server(matcher: Any) -> MCPServer:
                 "message": f"No such file: {audio_path}",
             }
 
+        # The catalogue may have changed since the last call — that is
+        # what happens when the fingerprinter adds a title — so it is
+        # refreshed before the recording is matched against it.
+        matcher.refresh_if_changed()
+
         try:
             ranked = matcher.match_file(path)
         except (OSError, ValueError, RuntimeError) as error:

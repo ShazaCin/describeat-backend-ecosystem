@@ -104,6 +104,41 @@ def _cmd_add(args: argparse.Namespace) -> int:
             )
             return EXIT_ERROR
 
+    # The catalogue file is written **before** the index, and the order
+    # matters.
+    #
+    # The matcher reads both files, and it answers with the title id
+    # from the catalogue file. If the index were written first there
+    # would be a moment when the matcher knew a title that the
+    # catalogue file did not describe yet, and it would answer with
+    # the index key as the title id. The app looks a title up by its
+    # title id, so it would find nothing and the sync would land
+    # nowhere — silently, because nothing failed.
+    #
+    # Writing the catalogue first makes the gap harmless: a title in
+    # the catalogue file that the index does not know about yet is
+    # simply not matchable, which is what a title that has not arrived
+    # should look like.
+    #
+    # The catalogue file is written first because the title id cannot
+    # be derived from the audio. It has to be supplied, and a failure
+    # to write it leaves the index untouched — which is the right way
+    # round, because an index entry with no title id cannot be used by
+    # anybody.
+    #
+    # If the index cannot be written, the catalogue file is put back
+    # the way it was, so the two always agree on which titles exist.
+    original_catalogue = catalogue
+
+    if catalogue is not None and catalogue_path is not None and args.title_uuid:
+        catalogue = catalogue.with_title(
+            args.title_id,
+            title_id=args.title_uuid,
+            song_id=args.song_id,
+            name=args.title_name,
+        )
+        catalogue.save(catalogue_path)
+
     try:
         report = add_title(
             args.title_id,
@@ -114,19 +149,18 @@ def _cmd_add(args: argparse.Namespace) -> int:
             catalogue=catalogue,
         )
     except FingerprintError as exc:
+        if (
+            catalogue is not None
+            and catalogue_path is not None
+            and original_catalogue is not None
+            and original_catalogue is not catalogue
+        ):
+            original_catalogue.save(catalogue_path)
         print(f"Could not fingerprint the title: {exc}", file=sys.stderr)
         return EXIT_ERROR
 
-    if catalogue is not None and args.title_uuid:
-        catalogue = catalogue.with_title(
-            args.title_id,
-            title_id=args.title_uuid,
-            song_id=args.song_id,
-            name=args.title_name,
-        )
-        catalogue.save(catalogue_path)
+    if catalogue is not None and catalogue_path is not None and args.title_uuid:
         report["catalogue"] = str(catalogue_path)
-
     if args.json:
         print(json.dumps(report, indent=2))
         return EXIT_OK

@@ -174,12 +174,27 @@ class Matcher:
 
             reloaded = False
 
-            if index_stamp != self._index_stamp:
-                if self._reload_index(index_stamp):
-                    reloaded = True
-
+            # The catalogue file is reloaded **before** the index, and
+            # the order matters.
+            #
+            # The matcher answers with the title id from the catalogue
+            # file. If the index were swapped in first there would be a
+            # moment when the matcher knew a title that the catalogue
+            # file did not describe yet, and it would answer with the
+            # index key as the title id. The app looks a title up by its
+            # title id, so it would find nothing and the sync would
+            # land nowhere — silently, because nothing failed.
+            #
+            # Reloading the catalogue first keeps the invariant that
+            # every title in the index can be resolved: the catalogue
+            # file is written before the index, so the catalogue is
+            # always at least as new as the index.
             if catalogue_stamp != self._catalogue_stamp:
                 if self._reload_catalogue(catalogue_stamp):
+                    reloaded = True
+
+            if index_stamp != self._index_stamp:
+                if self._reload_index(index_stamp):
                     reloaded = True
 
             return reloaded
