@@ -42,6 +42,10 @@ describeat-match-fingerprint add \
 # Take a title out, for when it is withdrawn or being re-uploaded.
 describeat-match-fingerprint remove --title-id oppenheimer --index /data/index.pt
 
+# Take it out of the catalogue file as well, so the two agree.
+describeat-match-fingerprint remove --title-id oppenheimer \
+  --index /data/index.pt --catalogue /data/catalogue.json
+
 # Report what the index holds.
 describeat-match-fingerprint status --index /data/index.pt
 ```
@@ -70,6 +74,15 @@ title in the catalogue file that the index does not know about yet
 cannot be matched, which is what a title that has not arrived should
 look like. If the index cannot be written, the catalogue file is put
 back the way it was, so the two always agree on which titles exist.
+
+**A removal writes the index first.** It is the same rule pointed the
+other way, because the danger is the opposite one. If the catalogue
+file were written first there would be a moment when the index still
+held the title and the catalogue file did not, and the matcher would
+answer it with the wrong id. The index going first leaves a title in
+the catalogue file that cannot be matched, which is harmless. Give
+`remove` the `--catalogue` option so the withdrawn title is taken out
+of both.
 
 **A different model is refused.** An index holds embeddings from one
 model's space, and a matcher running a different checkpoint would find

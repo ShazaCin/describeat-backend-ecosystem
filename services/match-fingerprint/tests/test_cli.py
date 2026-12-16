@@ -191,6 +191,92 @@ def test_a_failed_add_leaves_the_catalogue_file_alone(
     assert payload["titles"] == {}, "the catalogue file was not put back"
 
 
+def test_remove_takes_a_title_out_of_the_catalogue_file(
+    capsys, checkpoint, index_path, tmp_path
+):
+    """A withdrawn title must not still be described by the catalogue.
+
+    Anything that searches the catalogue file would otherwise offer a
+    title that can no longer be matched.
+    """
+    catalogue_path = tmp_path / "catalogue.json"
+    catalogue_path.write_text(
+        json.dumps(
+            {
+                "titles": {
+                    "title-0": {"title_id": "uuid-0", "song_id": 1, "name": "Zero"},
+                    "title-1": {"title_id": "uuid-1", "song_id": 2, "name": "One"},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    code, out = _run(
+        capsys, "remove",
+        "--title-id", "title-1",
+        "--index", str(index_path),
+        "--catalogue", str(catalogue_path),
+    )
+
+    assert code == 0
+    assert "title-1" in out
+
+    payload = json.loads(catalogue_path.read_text(encoding="utf-8"))
+    assert "title-1" not in payload["titles"]
+    assert "title-0" in payload["titles"], "another title was removed too"
+
+
+def test_the_index_is_written_before_the_catalogue_file(
+    capsys, monkeypatch, checkpoint, index_path, tmp_path
+):
+    """A removal writes the two files in the opposite order to an addition.
+
+    If the catalogue file were written first there would be a moment
+    when the index still held the title and the catalogue file did not.
+    The matcher would answer it with its index key as the title id,
+    which the app cannot resolve, so the sync would land nowhere
+    without anything failing.
+
+    The index going first leaves a title in the catalogue file that
+    cannot be matched, which is harmless.
+    """
+    catalogue_path = tmp_path / "catalogue.json"
+    catalogue_path.write_text(
+        json.dumps(
+            {"titles": {"title-1": {"title_id": "uuid-1", "song_id": 2, "name": "One"}}}
+        ),
+        encoding="utf-8",
+    )
+
+    # What the catalogue file held at the moment the index was written.
+    seen = {}
+
+    from describeat_match_fingerprint import fingerprinter
+
+    original = fingerprinter._atomic_save_index
+
+    def watched(index, path):
+        seen["catalogue_at_index_write"] = json.loads(
+            catalogue_path.read_text(encoding="utf-8")
+        )
+        return original(index, path)
+
+    monkeypatch.setattr(fingerprinter, "_atomic_save_index", watched)
+
+    code = main([
+        "remove",
+        "--title-id", "title-1",
+        "--index", str(index_path),
+        "--catalogue", str(catalogue_path),
+    ])
+
+    assert code == 0
+    # The catalogue file still described the title when the index was
+    # written, so the index was never ahead of it.
+    assert "title-1" in seen["catalogue_at_index_write"]["titles"]
+
+
 def test_a_new_title_needs_a_title_uuid(capsys, checkpoint, index_path, reference_dir, tmp_path):
     """Without a title id the listener's app cannot find the title."""
     catalogue_path = tmp_path / "catalogue.json"

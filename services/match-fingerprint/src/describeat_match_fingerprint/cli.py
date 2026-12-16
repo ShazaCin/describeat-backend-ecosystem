@@ -62,6 +62,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     remove.add_argument("--title-id", required=True, help="The key this title is known by in the index.")
     remove.add_argument("--index", required=True, help="The catalogue index to change.")
+    remove.add_argument(
+        "--catalogue",
+        help=(
+            "The catalogue file to change as well. A withdrawn title is "
+            "taken out of it, so the two agree on which titles exist."
+        ),
+    )
     remove.add_argument("--json", action="store_true")
 
     status = sub.add_parser(
@@ -183,10 +190,26 @@ def _cmd_add(args: argparse.Namespace) -> int:
 
 
 def _cmd_remove(args: argparse.Namespace) -> int:
+    from .catalogue import Catalogue, CatalogueError
     from .fingerprinter import FingerprintError, remove_title
 
+    catalogue = None
+    catalogue_path = Path(args.catalogue) if args.catalogue else None
+
+    if catalogue_path is not None:
+        try:
+            catalogue = Catalogue.load(catalogue_path)
+        except CatalogueError as exc:
+            print(f"Could not read the catalogue file: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+
     try:
-        report = remove_title(args.title_id, Path(args.index))
+        report = remove_title(
+            args.title_id,
+            Path(args.index),
+            catalogue=catalogue,
+            catalogue_path=catalogue_path,
+        )
     except FingerprintError as exc:
         print(f"Could not remove the title: {exc}", file=sys.stderr)
         return EXIT_ERROR
@@ -199,6 +222,8 @@ def _cmd_remove(args: argparse.Namespace) -> int:
         f"Removed {args.title_id} from the index. It now holds "
         f"{report['titles']} title(s)."
     )
+    if report.get("catalogue_removed"):
+        print(f"The catalogue file no longer describes {args.title_id}.")
     return EXIT_OK
 
 

@@ -165,12 +165,35 @@ def add_title(
     return report
 
 
-def remove_title(title_id: str, index_path: Path | str) -> dict[str, Any]:
-    """Take a title out of the index.
+def remove_title(
+    title_id: str,
+    index_path: Path | str,
+    *,
+    catalogue: Catalogue | None = None,
+    catalogue_path: Path | str | None = None,
+) -> dict[str, Any]:
+    """Take a title out of the index, and out of the catalogue file.
 
     A title is withdrawn, or its reference audio was replaced and is
     being fingerprinted again, and the old entry has to go. This does
     not need a model, because it does not embed anything.
+
+    ``catalogue`` is the catalogue file's contents and ``catalogue_path``
+    is where it is written. When both are given the title is taken out
+    of the catalogue file as well, so the two agree on which titles
+    exist. A title left in the catalogue file would still be listed by
+    anything that searches it, even though it can no longer be
+    matched.
+
+    The index is written **before** the catalogue file, which is the
+    opposite of the order an addition uses, and for the same reason
+    inverted. If the catalogue file were written first there would be
+    a moment when the index still held the title and the catalogue
+    file did not, and the matcher would answer it with its index key
+    as the title id — which the app cannot resolve, so the sync would
+    land nowhere without anything failing. The index going first
+    leaves a title in the catalogue file that cannot be matched, which
+    is harmless.
     """
     index_path = Path(index_path)
     if not index_path.is_file():
@@ -189,12 +212,23 @@ def remove_title(title_id: str, index_path: Path | str) -> dict[str, Any]:
     )
     _atomic_save_index(updated, index_path)
 
-    return {
+    report: dict[str, Any] = {
         "title_id": title_id,
         "index": str(index_path),
         "titles": len(updated.titles),
         "removed": True,
     }
+
+    if catalogue is not None and catalogue_path is not None:
+        # The index no longer holds the title, so the catalogue file
+        # should not describe it either.
+        remaining = catalogue.without_title(title_id)
+        if len(remaining) != len(catalogue):
+            remaining.save(catalogue_path)
+            report["catalogue"] = str(catalogue_path)
+            report["catalogue_removed"] = True
+
+    return report
 
 
 def describe_index(index_path: Path | str) -> dict[str, Any]:

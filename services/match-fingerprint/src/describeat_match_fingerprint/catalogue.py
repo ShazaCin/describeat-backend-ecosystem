@@ -135,12 +135,22 @@ class Catalogue:
         title_id: str,
         song_id: int = 0,
         name: str = "",
-    ) -> "Catalogue":
+    ) -> Catalogue:
         """A copy of this catalogue with one title added or replaced."""
         entries = dict(self._entries)
         entries[key] = CatalogueEntry(
             key=key, title_id=title_id, song_id=song_id, name=name or key
         )
+        return Catalogue(entries)
+
+    def without_title(self, key: str) -> Catalogue:
+        """A copy of this catalogue with one title taken out.
+
+        A title that is not there is simply not taken out, so this can
+        be called without checking first.
+        """
+        entries = dict(self._entries)
+        entries.pop(key, None)
         return Catalogue(entries)
 
     def save(self, path: Path | str) -> Path:
