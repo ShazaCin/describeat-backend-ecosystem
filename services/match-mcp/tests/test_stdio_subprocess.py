@@ -47,60 +47,50 @@ def _parameters(environment: dict[str, str]) -> StdioServerParameters:
 # -- a real process ----------------------------------------------------
 
 
-async def test_a_client_can_launch_the_server_and_list_its_tools():
-    """The whole path a local agent takes, end to end."""
-    parameters = _parameters(
-        {
-            # The tools are listed before anything is matched, so the
-            # settings are read but no model is loaded.
-            "DESCRIBEAT_MATCH_MODEL": "/nonexistent/model.pt",
-            "DESCRIBEAT_MATCH_INDEX": "/nonexistent/index.pt",
-        }
-    )
+#: The environment for a server that starts but has no model. The tools
+#: are listed before anything is matched, so the settings are read but
+#: no model is loaded.
+_NO_MODEL = {
+    "DESCRIBEAT_MATCH_MODEL": "/nonexistent/model.pt",
+    "DESCRIBEAT_MATCH_INDEX": "/nonexistent/index.pt",
+}
+
+
+async def test_a_client_can_launch_the_server_and_use_it():
+    """The whole path a local agent takes, end to end.
+
+    The four checks live in one test because each one costs a server
+    start, and a server start imports torch. Four tests would spend
+    most of the suite's time paying for the same import.
+
+    What is being checked is that a real child process, speaking the
+    real protocol over a real pipe, answers every question a client
+    asks. A stray print on stdout would corrupt that stream, and no
+    in-memory test would notice.
+    """
+    parameters = _parameters(_NO_MODEL)
 
     async with Client(parameters) as client:
+        # The server is up and speaks the protocol.
         listing = await client.list_tools()
+        names = {tool.name for tool in listing.tools}
+        assert names == {"match_audio", "search_catalogue", "catalogue_status"}
 
-    names = {tool.name for tool in listing.tools}
-    assert names == {"match_audio", "search_catalogue", "catalogue_status"}
-
-
-async def test_the_server_describes_itself_to_a_client():
-    """A model reads the instructions before it chooses a tool."""
-    parameters = _parameters(
-        {
-            "DESCRIBEAT_MATCH_MODEL": "/nonexistent/model.pt",
-            "DESCRIBEAT_MATCH_INDEX": "/nonexistent/index.pt",
-        }
-    )
-
-    async with Client(parameters) as client:
+        # A model reads the instructions before it chooses a tool, and
+        # the thing the server cannot do is said up front.
         instructions = client.instructions
+        assert instructions
+        assert "match_audio" in instructions
+        assert "cannot say what happens" in instructions
 
-    assert instructions
-    assert "match_audio" in instructions
-    # The thing it cannot do is said up front, so a client does not
-    # spend a turn looking for a tool that is not there.
-    assert "cannot say what happens" in instructions
+        # The tools answer.
+        status = _structured(await client.call_tool("catalogue_status", {}))
+        assert status["status"] == "FAILED"
+        assert status["problems"]
 
-
-async def test_nothing_the_server_prints_for_itself_breaks_the_stream():
-    """A stray print on stdout would corrupt stdio, and in-memory tests
-    would never notice."""
-    parameters = _parameters(
-        {
-            "DESCRIBEAT_MATCH_MODEL": "/nonexistent/model.pt",
-            "DESCRIBEAT_MATCH_INDEX": "/nonexistent/index.pt",
-        }
-    )
-
-    async with Client(parameters) as client:
-        result = await client.call_tool("catalogue_status", {})
-
-    # Reaching here at all means the handshake survived whatever the
-    # server printed. The answer itself is a failure, because there is
-    # no model — and an answer is what matters.
-    assert result is not None
+        search = _structured(await client.call_tool("search_catalogue", {"query": "x"}))
+        assert search["status"] == "FAILED"
+        assert search["message"]
 
 
 def _structured(result: object) -> dict:
@@ -117,12 +107,7 @@ def _structured(result: object) -> dict:
 
 async def test_a_search_reports_a_missing_model_rather_than_failing():
     """An empty catalogue would look like the truth rather than a fault."""
-    parameters = _parameters(
-        {
-            "DESCRIBEAT_MATCH_MODEL": "/nonexistent/model.pt",
-            "DESCRIBEAT_MATCH_INDEX": "/nonexistent/index.pt",
-        }
-    )
+    parameters = _parameters(_NO_MODEL)
 
     async with Client(parameters) as client:
         result = await client.call_tool("search_catalogue", {"query": "anything"})
@@ -130,23 +115,6 @@ async def test_a_search_reports_a_missing_model_rather_than_failing():
     structured = _structured(result)
     assert structured["status"] == "FAILED"
     assert structured["message"]
-
-
-async def test_the_status_tool_reports_a_missing_model():
-    """The server started, so it can say what is wrong with it."""
-    parameters = _parameters(
-        {
-            "DESCRIBEAT_MATCH_MODEL": "/nonexistent/model.pt",
-            "DESCRIBEAT_MATCH_INDEX": "/nonexistent/index.pt",
-        }
-    )
-
-    async with Client(parameters) as client:
-        result = await client.call_tool("catalogue_status", {})
-
-    structured = _structured(result)
-    assert structured["status"] == "FAILED"
-    assert structured["problems"]
 
 
 # -- the HTTP transport ------------------------------------------------

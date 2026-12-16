@@ -106,6 +106,22 @@ class LazyMatcher:
         if self._matcher is not None or self._failure is not None:
             return self._matcher
 
+        # The artifacts are checked before the matcher is imported.
+        # Importing it pulls in torch, which takes several seconds, and
+        # a missing file is a fact about the filesystem that is known
+        # without it. A client asking what is wrong should not wait for
+        # a heavyweight import to be told the answer.
+        missing = [
+            path
+            for path in (self._model_path, self._index_path)
+            if not Path(path).is_file()
+        ]
+        if missing:
+            self._failure = (
+                "No such file: " + ", ".join(missing)
+            )
+            return None
+
         from describeat_match_service.matching import Matcher
 
         try:
@@ -117,9 +133,10 @@ class LazyMatcher:
                 confidence_check=self._confidence_check,
             )
         except (RuntimeError, OSError, ValueError) as error:
-            # The artifact is named but not there, or not readable. The
-            # message is kept so that the tool that reports the state
-            # can say what is wrong.
+            # The artifact is there but could not be read, or the model
+            # and the index do not go together. The message is kept so
+            # that the tool which reports the state can say what is
+            # wrong.
             self._failure = str(error)
             return None
         return self._matcher
