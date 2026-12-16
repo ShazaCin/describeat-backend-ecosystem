@@ -50,7 +50,8 @@ describeat-backend-ecosystem/
 │   ├── match-eval/                  ← measures how well a matcher syncs, and compares matchers
 │   ├── match-train/                 ← trains a noise-robust matcher, and scores it with match-eval
 │   ├── match-service/               ← serves /t2s/sync, the contract the app already speaks
-│   └── match-fingerprint/           ← indexes a new title on demand, so it is matchable without a rebuild
+│   ├── match-fingerprint/           ← indexes a new title on demand, so it is matchable without a rebuild
+│   └── match-mcp/                   ← serves the catalogue and matcher to other agents over MCP
 │
 ├── diagrams/                         ← SVG architecture diagrams
 │   ├── 01-overview.svg

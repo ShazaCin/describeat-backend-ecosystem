@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "describeat-match-mcp"
+version = "0.1.0"
+description = "An MCP server for DescribeAT: exposes the catalogue and the matcher to other agents, so a client does not have to reimplement access to either."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "AGPL-3.0-only"
+authors = [{ name = "DescribeAT contributors" }]
+keywords = ["describeat", "audio-description", "mcp", "model-context-protocol", "accessibility"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Topic :: Multimedia :: Sound/Audio :: Analysis",
+]
+
+# The MCP SDK, and the matcher service it wraps. The matcher service
+# brings the training service with it, so the model and the index are
+# available too.
+dependencies = [
+  "mcp>=2.0",
+  "describeat-match-service>=0.1.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-asyncio>=0.24"]
+
+[project.scripts]
+describeat-match-mcp = "describeat_match_mcp.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/ShazaCin/describeat-backend-ecosystem"
+Issues = "https://github.com/ShazaCin/describeat-backend-ecosystem/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+asyncio_mode = "auto"
+# Pinning this keeps the suite's warning output clean, and stops a
+# future pytest-asyncio default from changing which loop the tests run on.
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+  "ffmpeg: test requires the ffmpeg and ffprobe binaries",
+]
