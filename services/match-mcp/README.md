@@ -98,6 +98,11 @@ The endpoint is `/mcp`. Add `--stateless` behind a load balancer, where
 a client's next request may reach a different instance and a session
 held in one instance's memory would be lost.
 
+The server listens on every interface by default, because it is meant
+to run in a container and a container that listens only on its own
+loopback address cannot be reached from outside it. Pass `--host
+127.0.0.1` to keep it to the machine it runs on.
+
 ## What the tools answer
 
 ### `match_audio`

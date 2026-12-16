@@ -13,10 +13,12 @@ would break every client while every in-memory test still passed.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 
 import pytest
+
 from mcp import Client, StdioServerParameters
 
 from describeat_match_mcp.server import LazyMatcher, build_server
@@ -127,8 +129,6 @@ async def test_a_client_can_use_the_server_over_http():
     to it exercises the whole path: the endpoint, the session and the
     protocol over a real socket.
     """
-    import asyncio
-
     from mcp import Client
 
     server = build_server(LazyMatcher("/no/such/model.pt", "/no/such/index.pt"))
@@ -160,6 +160,84 @@ async def test_a_client_can_use_the_server_over_http():
             # refusing to answer.
             assert answer["status"] == "FAILED"
             assert answer["problems"]
+    finally:
+        serving.cancel()
+        try:
+            await serving
+        except asyncio.CancelledError:
+            pass
+
+
+async def test_a_plain_client_can_complete_the_handshake():
+    """The handshake a deployment's check performs.
+
+    A client that is not the SDK — a script, a probe, a load balancer's
+    health check — sends one JSON-RPC message and reads the answer. If
+    that works, the endpoint is really serving the protocol and not
+    merely answering on the port.
+    """
+    import json
+    import urllib.request
+
+    def _send() -> str:
+        """The request, on its own thread.
+
+        A blocking read on the event loop would stop the loop, and the
+        loop is what serves the request. The two would wait for each
+        other for ever.
+        """
+        request = urllib.request.Request(
+            "http://127.0.0.1:8124/mcp",
+            data=json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {},
+                        "clientInfo": {"name": "probe", "version": "1"},
+                    },
+                }
+            ).encode(),
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return response.read().decode()
+
+    server = build_server(LazyMatcher("/no/such/model.pt", "/no/such/index.pt"))
+
+    serving = asyncio.create_task(
+        server.run_streamable_http_async(
+            host="127.0.0.1",
+            port=8124,
+            streamable_http_path="/mcp",
+        )
+    )
+
+    for _ in range(50):
+        await asyncio.sleep(0.1)
+        if serving.done():
+            serving.result()
+            raise AssertionError("the server stopped before it was asked anything")
+
+    try:
+        body = ""
+        for _ in range(20):
+            try:
+                body = await asyncio.to_thread(_send)
+                break
+            except Exception:
+                await asyncio.sleep(0.5)
+
+        assert body, "the endpoint never answered"
+        # The answer carries the server's identity and its instructions.
+        assert "serverInfo" in body
+        assert "match_audio" in body
     finally:
         serving.cancel()
         try:

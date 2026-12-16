@@ -41,8 +41,13 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--host",
-        default="127.0.0.1",
-        help="The address to bind to, for streamable-http. Default 127.0.0.1.",
+        default="0.0.0.0",
+        help=(
+            "The address to bind to, for streamable-http. Default "
+            "0.0.0.0, which is every interface, because a server in a "
+            "container that binds to 127.0.0.1 can only be reached from "
+            "inside that container. Pass 127.0.0.1 to keep it local."
+        ),
     )
     parser.add_argument(
         "--port",
@@ -107,3 +112,7 @@ def run(argv: list[str] | None = None) -> int:
 def main() -> None:
     """The console script's entry point."""
     raise SystemExit(run())
+
+
+if __name__ == "__main__":  # pragma: no cover
+    main()

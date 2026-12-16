@@ -27,6 +27,25 @@ def test_the_http_transport_can_be_chosen():
     assert arguments.transport == "streamable-http"
 
 
+def test_the_server_listens_on_every_interface_by_default():
+    """A server in a container that binds to its own loopback address
+    cannot be reached from outside it.
+
+    This is not a preference. A deployment publishes a port and expects
+    something to answer it, and the address that answers is the one
+    outside the container looking in.
+    """
+    arguments = cli._parser().parse_args(["--transport", "streamable-http"])
+    assert arguments.host == "0.0.0.0"
+
+
+def test_the_address_can_be_narrowed_to_the_machine():
+    arguments = cli._parser().parse_args(
+        ["--transport", "streamable-http", "--host", "127.0.0.1"]
+    )
+    assert arguments.host == "127.0.0.1"
+
+
 def test_an_unknown_transport_is_rejected():
     with pytest.raises(SystemExit):
         cli._parser().parse_args(["--transport", "carrier-pigeon"])

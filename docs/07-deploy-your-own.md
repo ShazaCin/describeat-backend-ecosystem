@@ -301,11 +301,15 @@ same catalogue and the same matcher, so both give the same answer to
 the same question.
 
 ```bash
-docker run --rm -v /srv/catalogue:/data \
+docker run --rm -v /srv/catalogue:/data -p 8000:8000 \
   describeat-match \
   describeat-match-mcp \
     --transport streamable-http --port 8000 --stateless
 ```
+
+The server listens on every interface by default. A server in a
+container that listens only on its own loopback address cannot be
+reached from outside it, so the `-p` above would forward to nothing.
 
 Use `--stateless` behind a load balancer, where a client's next request
 may reach a different instance. For a local agent that launches the

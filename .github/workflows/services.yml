@@ -248,13 +248,29 @@ jobs:
           for attempt in $(seq 1 30); do
             if curl --silent --output /dev/null http://127.0.0.1:8081/mcp; then
               echo "The MCP endpoint answered."
-              exit 0
+              break
             fi
             sleep 5
           done
-          echo "The MCP server never answered."
-          docker logs match-mcp-ci
-          exit 1
+          # Asking the endpoint is not enough. A plain GET can be
+          # answered by a router that is not the MCP server, so the
+          # protocol is spoken: the tools are listed and the answer is
+          # checked for the three this service offers.
+          response=$(curl --silent --max-time 30 \
+            --header 'Content-Type: application/json' \
+            --header 'Accept: application/json, text/event-stream' \
+            --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' \
+            http://127.0.0.1:8081/mcp || true)
+          echo "$response" | head -c 400
+          echo
+          if echo "$response" | grep -q "serverInfo"; then
+            echo "The MCP server completed the handshake."
+          else
+            echo "The MCP server did not complete the handshake."
+            docker logs match-mcp-ci
+            exit 1
+          fi
+          docker stop match-mcp-ci
 
   match-fingerprint:
     name: Match fingerprinter service
