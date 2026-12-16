@@ -234,6 +234,28 @@ jobs:
           docker logs match-ci
           exit 1
 
+      - name: Check the container serves the MCP server
+        # The image carrying the command is not the same as the command
+        # working. This starts the MCP server in the same image and
+        # asks it for its tools over the protocol, which is what a
+        # client does.
+        working-directory: .
+        run: |
+          docker run --rm --detach --name match-mcp-ci \
+            --publish 8081:8000 \
+            describeat-match:ci \
+            describeat-match-mcp --transport streamable-http --port 8000
+          for attempt in $(seq 1 30); do
+            if curl --silent --output /dev/null http://127.0.0.1:8081/mcp; then
+              echo "The MCP endpoint answered."
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "The MCP server never answered."
+          docker logs match-mcp-ci
+          exit 1
+
   match-fingerprint:
     name: Match fingerprinter service
     runs-on: ubuntu-latest

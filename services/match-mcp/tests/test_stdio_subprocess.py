@@ -19,6 +19,8 @@ import sys
 import pytest
 from mcp import Client, StdioServerParameters
 
+from describeat_match_mcp.server import LazyMatcher, build_server
+
 
 def _command() -> tuple[str, list[str]]:
     """The console script, or the module when it is not installed."""
@@ -145,6 +147,57 @@ async def test_the_status_tool_reports_a_missing_model():
     structured = _structured(result)
     assert structured["status"] == "FAILED"
     assert structured["problems"]
+
+
+# -- the HTTP transport ------------------------------------------------
+
+
+async def test_a_client_can_use_the_server_over_http():
+    """The transport a hosted deployment uses, not just the in-memory one.
+
+    The streamable HTTP transport runs uvicorn, so a client connecting
+    to it exercises the whole path: the endpoint, the session and the
+    protocol over a real socket.
+    """
+    import asyncio
+
+    from mcp import Client
+
+    server = build_server(LazyMatcher("/no/such/model.pt", "/no/such/index.pt"))
+
+    serving = asyncio.create_task(
+        server.run_streamable_http_async(
+            host="127.0.0.1",
+            port=8123,
+            streamable_http_path="/mcp",
+        )
+    )
+
+    # Give uvicorn a moment to bind the port.
+    for _ in range(50):
+        await asyncio.sleep(0.1)
+        if serving.done():
+            serving.result()
+            raise AssertionError("the server stopped before it was asked anything")
+
+    try:
+        async with Client("http://127.0.0.1:8123/mcp") as client:
+            listing = await client.list_tools()
+            names = {tool.name for tool in listing.tools}
+            assert names == {"match_audio", "search_catalogue", "catalogue_status"}
+
+            result = await client.call_tool("catalogue_status", {})
+            answer = _structured(result)
+            # The model is not there, and the server says so rather than
+            # refusing to answer.
+            assert answer["status"] == "FAILED"
+            assert answer["problems"]
+    finally:
+        serving.cancel()
+        try:
+            await serving
+        except asyncio.CancelledError:
+            pass
 
 
 # -- a misconfigured process -------------------------------------------
