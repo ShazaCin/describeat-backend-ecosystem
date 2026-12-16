@@ -33,16 +33,21 @@ WORKDIR /app
 # The services are installed from the checkout, because they are not
 # published. The layer is cached until a source file changes.
 #
-# The fingerprinter is installed only when it is present. It is a
-# separate package in the same repository, and a checkout that has it
-# gets the command that adds a title to the index; a checkout without
-# it still builds a working matcher.
+# The fingerprinter and the MCP server are installed only when they are
+# present. They are separate packages in the same repository, and a
+# checkout that has them gets the commands that add a title to the
+# index and that serve the matcher to an agent; a checkout without them
+# still builds a working matcher.
 #
 # The order matters. The service depends on the training service, and
 # neither is on PyPI, so pip resolves the dependency from the index
 # unless the training service is already installed. Installing the
 # service first therefore fails with "no matching distribution found
 # for describeat-match-train".
+#
+# The MCP server depends on the matcher service, so it is installed
+# after it. The matcher service is installed last because it is the
+# one with the extras that pull in the server runtime.
 COPY services/ /app/services/
 
 RUN set -eux; \
@@ -52,7 +57,11 @@ RUN set -eux; \
             python -m pip install --no-cache-dir "/app/services/$service"; \
         fi; \
     done; \
-    python -m pip install --no-cache-dir "/app/services/match-service[server]"
+    python -m pip install --no-cache-dir "/app/services/match-service[server]"; \
+    if [ -d "/app/services/match-mcp" ]; then \
+        echo "installing match-mcp"; \
+        python -m pip install --no-cache-dir "/app/services/match-mcp"; \
+    fi
 
 # The catalogue artifacts are mounted here. The directory exists in the
 # image so that a deployment which mounts nothing gets a clear error

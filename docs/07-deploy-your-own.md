@@ -241,6 +241,30 @@ docker run --rm -v /srv/catalogue:/data \
 The fingerprinter writes the index atomically, so a matcher reading it
 while it is written sees either the old index or the new one.
 
+#### MCP server (for other agents)
+
+Same image as the matcher, with a different entry point. Where the
+matcher serves the app over HTTP, this serves an agent over MCP — the
+same catalogue and the same matcher, so both give the same answer to
+the same question.
+
+```bash
+docker run --rm -v /srv/catalogue:/data \
+  describeat-match \
+  describeat-match-mcp \
+    --transport streamable-http --port 8000 --stateless
+```
+
+Use `--stateless` behind a load balancer, where a client's next request
+may reach a different instance. For a local agent that launches the
+command as a child process, use `--transport stdio` — which is the
+default — and give it the same environment variables.
+
+The tool set is three: search the catalogue, match a recording, and
+report whether the service can be trusted. The service's own README
+explains why there is deliberately no tool for describing what happens
+at a moment in a title.
+
 **For AWS Fargate:** Set desired count to 0. Use a Lambda to start a new task when needed; the task scales back to 0 after processing.
 
 **For Kubernetes:** Use a Job or Deployment with HPA. Set min replicas to 0.
