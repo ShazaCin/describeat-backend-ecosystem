@@ -190,6 +190,58 @@ the catalogue file are mounted, because they are deployment artifacts
 and they change whenever the catalogue grows. Baking them in would
 mean a new image for every new title.
 
+#### Where the three artifacts come from
+
+The matcher needs three files, and the services in this repository
+produce all three. A self-hoster who has a catalogue of reference audio
+goes from one to the other in three commands.
+
+**1. The checkpoint** — the trained encoder, from the training service:
+
+```bash
+describeat-match-train train \
+  --catalogue /srv/reference \
+  --out /srv/catalogue/model.pt
+```
+
+**2. The index** — the catalogue, searchable:
+
+```bash
+describeat-match-train index \
+  --catalogue /srv/reference \
+  --model /srv/catalogue/model.pt \
+  --out /srv/catalogue/index.pt
+```
+
+**3. The catalogue file** — the title ids, from the fingerprinter. It is
+written as titles are added, and each title needs the app's own UUID:
+
+```bash
+describeat-match-fingerprint add \
+  --title-id the-kitchen \
+  --reference /srv/reference/the-kitchen.wav \
+  --model /srv/catalogue/model.pt \
+  --index /srv/catalogue/index.pt \
+  --catalogue /srv/catalogue/catalogue.json \
+  --title-uuid 2b237778-288a-4b05-b075-798804d26537 \
+  --song-id 42 \
+  --title-name "The Kitchen"
+```
+
+Then mount that directory and point the service at the three files.
+
+**The catalogue file is not optional in practice.** The index answers
+with a title id, and the app looks the title up by its own UUID. An
+index without a catalogue file behind it produces answers the app
+cannot resolve — the sync lands nowhere. The service says so in
+`/health` rather than failing quietly, but the fix is the file.
+
+**Where the artifacts live is the deployment's business.** The three
+files are large and they change, so they belong somewhere that a
+deployment can mount them from and update without rebuilding the image:
+a shared volume, an object store the service fetches from at start-up,
+or a bucket that the fingerprinter writes to and the matcher watches.
+
 **The health check** is `GET /health`. It answers 200 when the service
 can do its job and 503 when it cannot, and it says why in the body:
 
