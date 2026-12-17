@@ -314,6 +314,74 @@ def test_watching_survives_a_bucket_that_is_not_there(tmp_path):
     assert fetched == []
 
 
+def test_fetching_writes_the_file_atomically(artefacts, tmp_path):
+    """A reader must never see half a file.
+
+    The matcher reads these files while it is running, and it reads
+    them when it notices they have changed -- which is exactly while
+    a download is in progress.
+    """
+    model, index, catalogue = artefacts
+    client = FakeS3Client()
+    publish(model, index, catalogue, "a-bucket", client=client)
+
+    target_dir = tmp_path / "fetched"
+
+    # The name each artefact ends up with, so the check knows which
+    # final file to look for.
+    finals = {
+        "model/": "model.pt",
+        "index/": "index.pt",
+        "catalogue/": "catalogue.json",
+    }
+
+    # What was already in the directory when each download started.
+    seen: list[tuple[str, list[str]]] = []
+
+    original = client.download_file
+
+    def watched(bucket: str, key: str, destination: str) -> None:
+        final = next(
+            (name for prefix, name in finals.items() if key.startswith(prefix)),
+            "",
+        )
+        names = sorted(p.name for p in target_dir.iterdir())
+        seen.append((final, names))
+        original(bucket, key, destination)
+
+    client.download_file = watched
+    fetch("a-bucket", target_dir, client=client)
+
+    assert seen, "nothing was downloaded"
+    for final, names in seen:
+        if final == "":
+            # The manifest, which is not one of the three artefacts.
+            continue
+        # The file being downloaded was not yet at its final name, so
+        # a reader could not have seen it half-written.
+        assert final not in names, f"{final} was written in place"
+
+
+def test_a_failed_download_leaves_no_temporary_file(artefacts, tmp_path):
+    """A failed download must not leave rubbish in the directory."""
+    model, index, catalogue = artefacts
+    client = FakeS3Client()
+    publish(model, index, catalogue, "a-bucket", client=client)
+
+    destination = tmp_path / "fetched"
+
+    def failing(bucket: str, key: str, destination: str) -> None:
+        raise OSError("the connection dropped")
+
+    client.download_file = failing
+
+    with pytest.raises(ArtifactError):
+        fetch("a-bucket", destination, client=client)
+
+    leftovers = [p.name for p in destination.iterdir() if ".download-" in p.name]
+    assert leftovers == [], f"a temporary file was left behind: {leftovers}"
+
+
 # --- Configuration ---------------------------------------------------------
 
 

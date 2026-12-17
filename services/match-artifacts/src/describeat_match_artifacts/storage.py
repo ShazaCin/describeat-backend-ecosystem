@@ -61,6 +61,38 @@ def _key(prefix: str, key: str) -> str:
     return f"{prefix}/{key}" if prefix else key
 
 
+def _download_atomically(
+    client: Any, bucket: str, key: str, destination: Path
+) -> None:
+    """Download one artefact so a reader never sees half of it.
+
+    The matcher reads these files while it is running, and it reads
+    them when it notices they have changed — which is exactly while a
+    download is in progress. A file written in place would be read
+    half-written, and the matcher would log a corrupt file and carry
+    on with the old one.
+
+    So the file is downloaded to a temporary name in the same
+    directory and then moved over the target, the same way the
+    fingerprinter writes the index. ``os.replace`` is atomic on both
+    Linux and Windows, so a reader gets either the old file or the new
+    one.
+
+    The temporary name has to be in the same directory as the target,
+    because a move across filesystems is a copy, and a copy is not
+    atomic.
+    """
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(f"{destination.name}.download-{os.getpid()}")
+
+    try:
+        client.download_file(bucket, key, str(temporary))
+        os.replace(temporary, destination)
+    except Exception as exc:
+        temporary.unlink(missing_ok=True)
+        raise ArtifactError(f"Could not fetch {key}: {exc}") from exc
+
+
 def publish(
     model: Path | str,
     index: Path | str,
@@ -230,10 +262,7 @@ def fetch(
         (manifest.index, index_path),
         (manifest.model, model_path),
     ):
-        try:
-            client.download_file(bucket, _key(prefix, key), str(path))
-        except Exception as exc:
-            raise ArtifactError(f"Could not fetch {key}: {exc}") from exc
+        _download_atomically(client, bucket, _key(prefix, key), path)
 
     return {
         "bucket": bucket,
