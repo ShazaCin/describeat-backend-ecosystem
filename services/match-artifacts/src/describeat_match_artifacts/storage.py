@@ -1,0 +1,314 @@
+"""Publishing the matcher's artefacts to object storage.
+
+The matcher needs three files: a checkpoint, a catalogue index and a
+catalogue file. They are large and they change, so they are not baked
+into the image. They are published to a bucket, and a deployment
+fetches them from there.
+
+This module is the adapter around that. It is deliberately separate
+from the matching, so the service can be installed and tested without
+the AWS SDK present, and so the storage details are in one place.
+
+``boto3`` is imported lazily, inside the functions that need it, for
+the same reason the audio normaliser does it that way.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from .manifest import CURRENT_KEY, Manifest, ManifestError, build_manifest
+
+#: Environment variable naming the bucket the artefacts are published to.
+BUCKET_ENV = "DESCRIBEAT_MATCH_ARTIFACT_BUCKET"
+
+#: Environment variable naming the prefix within the bucket.
+PREFIX_ENV = "DESCRIBEAT_MATCH_ARTIFACT_PREFIX"
+
+
+class ArtifactError(Exception):
+    """Something stopped the artefacts being published or fetched."""
+
+
+def load_bucket(raw: str | None = None) -> str | None:
+    """The bucket to publish to, or ``None`` when none is configured."""
+    if raw is None:
+        raw = os.environ.get(BUCKET_ENV)
+    if not raw:
+        return None
+    return raw.strip()
+
+
+def load_prefix(raw: str | None = None) -> str:
+    """The prefix within the bucket.
+
+    Empty by default, so the artefacts sit at the top of the bucket.
+    A deployment that keeps other things there can put them under a
+    prefix of its own.
+    """
+    if raw is None:
+        raw = os.environ.get(PREFIX_ENV, "")
+    return str(raw or "").strip("/")
+
+
+def _key(prefix: str, key: str) -> str:
+    """The full key of an artefact within the bucket."""
+    return f"{prefix}/{key}" if prefix else key
+
+
+def publish(
+    model: Path | str,
+    index: Path | str,
+    catalogue: Path | str,
+    bucket: str,
+    *,
+    prefix: str = "",
+    client: Any = None,
+) -> dict[str, Any]:
+    """Publish the three artefacts, and point at them.
+
+    The three are written first and the manifest is written **last**.
+    The manifest is the pointer that says which three belong together,
+    so a deployment that reads it always gets a matched set. Writing
+    it first would advertise a set that is not there yet.
+
+    Args:
+        model: The checkpoint to publish.
+        index: The catalogue index to publish.
+        catalogue: The catalogue file to publish.
+        bucket: The bucket to publish to.
+        prefix: The prefix within the bucket.
+        client: An S3 client. One is created from the default session
+            when omitted.
+
+    Returns:
+        The manifest as published, with the keys it was written to.
+
+    Raises:
+        ArtifactError: If an artefact could not be published.
+    """
+    model = Path(model)
+    index = Path(index)
+    catalogue = Path(catalogue)
+
+    for path, what in (
+        (model, "checkpoint"),
+        (index, "index"),
+        (catalogue, "catalogue file"),
+    ):
+        if not path.is_file():
+            raise ArtifactError(f"The {what} {path} does not exist.")
+
+    if client is None:
+        import boto3
+
+        client = boto3.client("s3")
+
+    manifest = build_manifest(model, index, catalogue)
+
+    try:
+        client.upload_file(str(model), bucket, _key(prefix, manifest.model))
+        client.upload_file(str(index), bucket, _key(prefix, manifest.index))
+        client.upload_file(str(catalogue), bucket, _key(prefix, manifest.catalogue))
+    except Exception as exc:
+        raise ArtifactError(f"Could not publish the artefacts: {exc}") from exc
+
+    # The manifest goes last, and it is what says the three belong
+    # together.
+    with tempfile.NamedTemporaryFile(
+        "w", suffix=".json", delete=False, encoding="utf-8"
+    ) as handle:
+        json.dump(manifest.as_dict(), handle, indent=2)
+        manifest_path = Path(handle.name)
+
+    try:
+        client.upload_file(
+            str(manifest_path), bucket, _key(prefix, CURRENT_KEY)
+        )
+    except Exception as exc:
+        raise ArtifactError(f"Could not publish the manifest: {exc}") from exc
+    finally:
+        manifest_path.unlink(missing_ok=True)
+
+    return {
+        "bucket": bucket,
+        "prefix": prefix,
+        "version": manifest.version,
+        "model": manifest.model,
+        "index": manifest.index,
+        "catalogue": manifest.catalogue,
+        "manifest": CURRENT_KEY,
+    }
+
+
+def fetch_manifest(
+    bucket: str,
+    *,
+    prefix: str = "",
+    client: Any = None,
+) -> Manifest:
+    """Read the manifest, which says which three belong together.
+
+    Raises:
+        ArtifactError: If there is no manifest, or it cannot be read.
+    """
+    if client is None:
+        import boto3
+
+        client = boto3.client("s3")
+
+    with tempfile.TemporaryDirectory(prefix="describeat-manifest-") as workdir:
+        path = Path(workdir) / CURRENT_KEY
+        try:
+            client.download_file(bucket, _key(prefix, CURRENT_KEY), str(path))
+        except Exception as exc:
+            raise ArtifactError(
+                f"There is no published manifest in {bucket}: {exc}"
+            ) from exc
+
+        try:
+            return Manifest.from_json(path.read_text(encoding="utf-8"))
+        except ManifestError as exc:
+            raise ArtifactError(f"The published manifest is not usable: {exc}") from exc
+
+
+def fetch(
+    bucket: str,
+    destination: Path | str,
+    *,
+    prefix: str = "",
+    client: Any = None,
+    manifest: Manifest | None = None,
+) -> dict[str, Any]:
+    """Fetch the three artefacts into a directory.
+
+    The files are written the way the matcher reads them: the
+    **catalogue file first, then the index**. The catalogue file is
+    what turns an index key into the title id the app looks a title up
+    by, so the catalogue file must never be behind the index. Writing
+    it first leaves a title in the index that cannot be resolved
+    briefly, which is harmless; the other way round is not.
+
+    Args:
+        bucket: The bucket to fetch from.
+        destination: The directory to write the artefacts into.
+        prefix: The prefix within the bucket.
+        client: An S3 client. One is created from the default session
+            when omitted.
+        manifest: The manifest to fetch. Read from the bucket when
+            omitted.
+
+    Returns:
+        The manifest that was fetched, and the paths written.
+
+    Raises:
+        ArtifactError: If an artefact could not be fetched.
+    """
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+
+    if client is None:
+        import boto3
+
+        client = boto3.client("s3")
+
+    if manifest is None:
+        manifest = fetch_manifest(bucket, prefix=prefix, client=client)
+
+    model_path = destination / "model.pt"
+    index_path = destination / "index.pt"
+    catalogue_path = destination / "catalogue.json"
+
+    # The catalogue file first, then the index. See the docstring.
+    for key, path in (
+        (manifest.catalogue, catalogue_path),
+        (manifest.index, index_path),
+        (manifest.model, model_path),
+    ):
+        try:
+            client.download_file(bucket, _key(prefix, key), str(path))
+        except Exception as exc:
+            raise ArtifactError(f"Could not fetch {key}: {exc}") from exc
+
+    return {
+        "bucket": bucket,
+        "prefix": prefix,
+        "version": manifest.version,
+        "model": str(model_path),
+        "index": str(index_path),
+        "catalogue": str(catalogue_path),
+    }
+
+
+def watch(
+    bucket: str,
+    destination: Path | str,
+    *,
+    prefix: str = "",
+    client: Any = None,
+    interval: float = 60.0,
+    sleep: Callable[[float], None] = time.sleep,
+    on_fetch: Callable[[dict[str, Any]], None] | None = None,
+    stop: Callable[[], bool] | None = None,
+) -> None:
+    """Keep the artefacts up to date, fetching again when they change.
+
+    The matcher reloads the index when the file changes, so a fetcher
+    that keeps the directory current is enough for a new title to
+    reach a running deployment. Nothing has to be restarted.
+
+    The manifest is read on every pass, and it is small, so the check
+    costs one request rather than a download of the index. The
+    artefacts are only fetched when the version has changed.
+
+    Args:
+        bucket: The bucket to fetch from.
+        destination: The directory to write the artefacts into.
+        prefix: The prefix within the bucket.
+        client: An S3 client. One is created from the default session
+            when omitted.
+        interval: How long to wait between passes, in seconds.
+        sleep: How to wait. Replaced in the tests.
+        on_fetch: Called with the report after each fetch. Used to
+            report progress.
+        stop: Whether to stop. Checked before each pass.
+    """
+    if client is None:
+        import boto3
+
+        client = boto3.client("s3")
+
+    current: str | None = None
+
+    while stop is None or not stop():
+        try:
+            manifest = fetch_manifest(bucket, prefix=prefix, client=client)
+        except ArtifactError:
+            # The bucket may be briefly unavailable, or the manifest
+            # may not be there yet. Neither is a reason to stop
+            # watching.
+            manifest = None
+
+        if manifest is not None and manifest.version != current:
+            try:
+                report = fetch(
+                    bucket,
+                    destination,
+                    prefix=prefix,
+                    client=client,
+                    manifest=manifest,
+                )
+            except ArtifactError:
+                report = None
+
+            if report is not None:
+                current = manifest.version
+                if on_fetch is not None:
+                    on_fetch(report)
+
+        sleep(interval)
