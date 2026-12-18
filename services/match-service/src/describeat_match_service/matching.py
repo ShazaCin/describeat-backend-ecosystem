@@ -174,12 +174,27 @@ class Matcher:
 
             reloaded = False
 
-            if index_stamp != self._index_stamp:
-                if self._reload_index(index_stamp):
-                    reloaded = True
-
+            # The catalogue file is reloaded **before** the index, and
+            # the order matters.
+            #
+            # The matcher answers with the title id from the catalogue
+            # file. If the index were swapped in first there would be a
+            # moment when the matcher knew a title that the catalogue
+            # file did not describe yet, and it would answer with the
+            # index key as the title id. The app looks a title up by its
+            # title id, so it would find nothing and the sync would
+            # land nowhere — silently, because nothing failed.
+            #
+            # Reloading the catalogue first keeps the invariant that
+            # every title in the index can be resolved: the catalogue
+            # file is written before the index, so the catalogue is
+            # always at least as new as the index.
             if catalogue_stamp != self._catalogue_stamp:
                 if self._reload_catalogue(catalogue_stamp):
+                    reloaded = True
+
+            if index_stamp != self._index_stamp:
+                if self._reload_index(index_stamp):
                     reloaded = True
 
             return reloaded
@@ -255,6 +270,44 @@ class Matcher:
         return 0
 
     # -- matching --------------------------------------------------------
+
+    def health(self) -> tuple[bool, dict[str, Any]]:
+        """Whether the service can answer a sync request, and why.
+
+        A load balancer asks this before it sends any work. The
+        answer has to be about the service's ability to do its job,
+        not about whether the process is alive: a process running with
+        no index, or with a model that failed to load, is alive and
+        useless.
+
+        The check is cheap on purpose. It reads what is already in
+        memory rather than loading anything, because a health check
+        that loads the model would cost a GPU second on every probe.
+        """
+        details: dict[str, Any] = {
+            "device": self.device,
+            "titles": len(self.index.titles),
+            "patches": sum(title.patch_count for title in self.index.titles),
+            "confidence_check": self.confidence_check,
+        }
+
+        problems: list[str] = []
+        if self.model is None:
+            problems.append("The model is not loaded.")
+        if not self.index.titles:
+            problems.append("The catalogue index holds no titles.")
+        if self.index.embedding_dim and self.model is not None:
+            expected = getattr(
+                getattr(self.model, "config", None), "embedding_dim", None
+            )
+            if expected and expected != self.index.embedding_dim:
+                problems.append(
+                    "The model and the index were built by different "
+                    "checkpoints and cannot be used together."
+                )
+
+        details["problems"] = problems
+        return not problems, details
 
     def match_waveform(self, waveform: np.ndarray) -> list[tuple[str, float, float]]:
         """Rank the catalogue against a waveform.

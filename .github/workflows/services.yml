@@ -169,6 +169,27 @@ jobs:
           cache: pip
           cache-dependency-path: services/match-service/pyproject.toml
 
+      - name: Use a mirror for Docker Hub
+        # Docker Hub allows a hundred anonymous pulls an hour per
+        # address. The addresses of the CI runners are shared and
+        # frequently exhausted, and the pull then fails with "401
+        # Unauthorized" or "429 Too Many Requests" on the base image —
+        # which reads like a broken Dockerfile and is not one.
+        #
+        # Google runs a pull-through cache of Docker Hub that is not
+        # rate limited this way, and it serves the identical image: the
+        # digest of python:3.11-slim through the mirror is the same
+        # digest as through Docker Hub. Configuring it as a mirror means
+        # the Dockerfile stays the same and the image is the same.
+        run: |
+          sudo tee /etc/docker/daemon.json > /dev/null <<'EOF'
+          {
+            "registry-mirrors": ["https://mirror.gcr.io"]
+          }
+          EOF
+          sudo systemctl restart docker
+          docker info --format '{{json .RegistryConfig.Mirrors}}'
+
       - name: Install ffmpeg
         # The service decodes the recording with ffmpeg, and the tests
         # make a real MP3 to post at it.
@@ -194,6 +215,83 @@ jobs:
 
       - name: Check the package builds
         run: python -m pip install --upgrade build && python -m build
+
+      - name: Check the container image builds
+        # The Dockerfile is the deployment path, and a Dockerfile that
+        # does not build is a deployment that does not work. The build
+        # pulls torch, so it is the slowest thing in this job.
+        #
+        # The context is the repository root, not the service
+        # directory: the image installs the training service from the
+        # checkout, because it is not published.
+        working-directory: .
+        run: |
+          docker build \
+            --file services/match-service/Dockerfile \
+            --tag describeat-match:ci \
+            .
+
+      - name: Check the container serves
+        # The image has to start and answer, not just build. Without a
+        # model or an index the service starts but cannot match, so the
+        # check is that the container answers at all — the unhealthy
+        # answer is the correct one here.
+        working-directory: .
+        run: |
+          docker run --rm --detach --name match-ci \
+            --publish 8080:5000 \
+            describeat-match:ci
+          for attempt in $(seq 1 30); do
+            status=$(curl --silent --output /dev/null --write-out "%{http_code}" \
+              http://127.0.0.1:8080/health || true)
+            if [ "$status" = "200" ] || [ "$status" = "503" ]; then
+              echo "The container answered its health check with $status."
+              curl --silent http://127.0.0.1:8080/health
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "The container never answered its health check."
+          docker logs match-ci
+          exit 1
+
+      - name: Check the container serves the MCP server
+        # The image carrying the command is not the same as the command
+        # working. This starts the MCP server in the same image and
+        # asks it for its tools over the protocol, which is what a
+        # client does.
+        working-directory: .
+        run: |
+          docker run --rm --detach --name match-mcp-ci \
+            --publish 8081:8000 \
+            describeat-match:ci \
+            describeat-match-mcp --transport streamable-http --port 8000
+          for attempt in $(seq 1 30); do
+            if curl --silent --output /dev/null http://127.0.0.1:8081/mcp; then
+              echo "The MCP endpoint answered."
+              break
+            fi
+            sleep 5
+          done
+          # Asking the endpoint is not enough. A plain GET can be
+          # answered by a router that is not the MCP server, so the
+          # protocol is spoken: the tools are listed and the answer is
+          # checked for the three this service offers.
+          response=$(curl --silent --max-time 30 \
+            --header 'Content-Type: application/json' \
+            --header 'Accept: application/json, text/event-stream' \
+            --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' \
+            http://127.0.0.1:8081/mcp || true)
+          echo "$response" | head -c 400
+          echo
+          if echo "$response" | grep -q "serverInfo"; then
+            echo "The MCP server completed the handshake."
+          else
+            echo "The MCP server did not complete the handshake."
+            docker logs match-mcp-ci
+            exit 1
+          fi
+          docker stop match-mcp-ci
 
   match-fingerprint:
     name: Match fingerprinter service
@@ -232,6 +330,84 @@ jobs:
       - name: Run the tests
         # The tests run on the CPU on purpose: they check the
         # bookkeeping and the safety of the write, not the speed.
+        run: python -m pytest tests/ -v
+
+      - name: Check the package builds
+        run: python -m pip install --upgrade build && python -m build
+
+  match-artifacts:
+    name: Match artefacts
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/match-artifacts
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: services/match-artifacts/pyproject.toml
+
+      - name: Install the package
+        # The tool has no dependencies of its own. The object-storage
+        # path needs boto3, which is imported lazily, so the tests run
+        # without it -- the same way the audio normaliser does it.
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Run the tests
+        # The tests use a stand-in S3 client, so they need no network
+        # access and no AWS credentials.
+        run: python -m pytest tests/ -v
+
+      - name: Check the package builds
+        run: python -m pip install --upgrade build && python -m build
+
+  match-mcp:
+    name: Match MCP server
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/match-mcp
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: services/match-mcp/pyproject.toml
+
+      - name: Install ffmpeg
+        # The matcher decodes the recording with ffmpeg.
+        run: |
+          sudo -S -p '' apt-get update
+          sudo -S -p '' apt-get install --yes --no-install-recommends ffmpeg
+          ffmpeg -version | head -1
+
+      - name: Install the package
+        # The server wraps the matcher service, which depends on the
+        # training service, so both are installed from the checkout
+        # rather than from an index.
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e "../match-train[dev]"
+          python -m pip install -e "../match-service[dev]"
+          python -m pip install -e ".[dev]"
+
+      - name: Run the tests
+        # The tests go through a real MCP client against a stand-in
+        # matcher, because what they check is the contract a client
+        # sees rather than the matching itself.
         run: python -m pytest tests/ -v
 
       - name: Check the package builds

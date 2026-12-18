@@ -173,36 +173,219 @@ Use Apollo Server, GraphQL Yoga, or similar. Implement the resolvers, auth, and 
 
 #### Matcher (always-on)
 
-**For Dejavu-based:**
+**The matcher in this repository:**
 
-```dockerfile
-FROM python:3.11-slim
-
-RUN pip install dejavu-python flask gunicorn
-
-COPY matcher.py /app/matcher.py
-COPY fingerprints/ /app/fingerprints/
-
-WORKDIR /app
-
-CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "2", "matcher:app"]
+```bash
+docker build -f services/match-service/Dockerfile -t describeat-match .
+docker run --rm -p 5000:5000 \
+  -v /srv/catalogue:/data:ro \
+  -e DESCRIBEAT_MATCH_MODEL=/data/model.pt \
+  -e DESCRIBEAT_MATCH_INDEX=/data/index.pt \
+  -e DESCRIBEAT_MATCH_CATALOGUE=/data/catalogue.json \
+  describeat-match
 ```
 
-The matcher loads the fingerprint database at startup. Memory usage depends on the size of your catalogue (~1 GB per 1000 AD tracks).
+The image holds the code, not the catalogue. The model, the index and
+the catalogue file are mounted, because they are deployment artifacts
+and they change whenever the catalogue grows. Baking them in would
+mean a new image for every new title.
 
-**For commercial library:** Follow the vendor's deployment guide. The pattern is the same — a stateless HTTP service that takes audio in, returns a match out.
+#### Where the three artifacts come from
 
-**Deployment:** Run 2-4 instances behind a load balancer. Each instance holds the same fingerprint database in memory. The load balancer distributes requests across instances.
+The matcher needs three files, and the services in this repository
+produce all three. A self-hoster who has a catalogue of reference audio
+goes from one to the other in three commands.
+
+**1. The checkpoint** — the trained encoder, from the training service:
+
+```bash
+describeat-match-train train \
+  --catalogue /srv/reference \
+  --out /srv/catalogue/model.pt
+```
+
+**2. The index** — the catalogue, searchable:
+
+```bash
+describeat-match-train index \
+  --catalogue /srv/reference \
+  --model /srv/catalogue/model.pt \
+  --out /srv/catalogue/index.pt
+```
+
+**3. The catalogue file** — the title ids, from the fingerprinter. It is
+written as titles are added, and each title needs the app's own UUID:
+
+```bash
+describeat-match-fingerprint add \
+  --title-id the-kitchen \
+  --reference /srv/reference/the-kitchen.wav \
+  --model /srv/catalogue/model.pt \
+  --index /srv/catalogue/index.pt \
+  --catalogue /srv/catalogue/catalogue.json \
+  --title-uuid 2b237778-288a-4b05-b075-798804d26537 \
+  --song-id 42 \
+  --title-name "The Kitchen"
+```
+
+Then mount that directory and point the service at the three files.
+
+**The catalogue file is not optional in practice.** The index answers
+with a title id, and the app looks the title up by its own UUID. An
+index without a catalogue file behind it produces answers the app
+cannot resolve — the sync lands nowhere. The service says so in
+`/health` rather than failing quietly, but the fix is the file.
+
+**Where the artifacts live is the deployment's business.** The three
+files are large and they change, so they belong somewhere that a
+deployment can mount them from and update without rebuilding the image.
+There are two ways, and both are supported.
+
+**A shared volume.** The fingerprinter writes to a directory the
+matcher instances mount, and everything is already in place: the
+matcher reloads the index when the file changes, so adding a title
+does not mean restarting anything. This is the simplest option and it
+needs nothing else.
+
+**An object store.** The three files are published to a bucket and the
+deployment fetches them from there. This is the option for a platform
+with no shared volume — Fargate, Cloud Run, or Kubernetes without a
+volume claim — where a file written by one container is not visible to
+another.
+
+The [`match-artifacts`](../services/match-artifacts) tool does the
+publishing and the fetching:
+
+```bash
+# Publish, from the machine that has the artefacts.
+describeat-match-artifacts publish \
+  --model /srv/catalogue/model.pt \
+  --index /srv/catalogue/index.pt \
+  --catalogue /srv/catalogue/catalogue.json \
+  --bucket my-describeat-catalogue
+
+# Fetch, into the directory the matcher mounts.
+describeat-match-artifacts fetch \
+  --destination /data \
+  --bucket my-describeat-catalogue
+```
+
+**The three are published as a set, not as three files.** An index
+that is newer than the catalogue file describes titles the app cannot
+resolve, so a deployment that fetched the two at different moments
+would be broken in a way nothing reports. A manifest names the set and
+is written last, so a fetcher that reads it always gets a matched set.
+
+To pick up a new title without restarting the instances, run the
+fetcher continuously instead of once:
+
+```bash
+describeat-match-artifacts watch \
+  --destination /data \
+  --bucket my-describeat-catalogue
+```
+
+It reads the manifest on each pass, which is one small request, and
+only downloads the artefacts when the version has changed. The matcher
+reloads the index when the file changes, so the new title reaches the
+running instances on its own.
+
+The bucket needs `s3:PutObject` to publish and `s3:GetObject` to
+fetch. The tool needs `boto3`, which is an extra:
+
+```bash
+pip install "describeat-match-artifacts[aws]"
+```
+
+**The health check** is `GET /health`. It answers 200 when the service
+can do its job and 503 when it cannot, and it says why in the body:
+
+```json
+{"status": "FAILED", "titles": 0, "problems": ["The catalogue index holds no titles."]}
+```
+
+Point the load balancer at that path rather than at `/`. A service
+that is running with an empty index is alive and useless, and a health
+check that says "fine" for it sends real listener requests into it.
+
+**Memory** is dominated by the index, which the service holds in
+memory: 484,781 patches for 173 titles. Budget for roughly a hundred
+megabytes per hundred titles, and measure against your own catalogue
+before sizing the instance.
+
+**Deployment:** Run 2-4 instances behind a load balancer, each holding
+the same index in memory. The index is loaded at startup, and the
+service reloads it when the file changes, so adding a title does not
+mean restarting the instances.
+
+The reload watches the index and the catalogue for a change in their
+size or modification time, and reads the new one only when there is
+one. A reload that fails leaves the service with the index it already
+had, rather than with none.
+
+For the reload to work, the instances have to see the same file that
+the fingerprinter writes — so it must be a shared volume, or a bucket
+the service watches, rather than a file inside one container. With a
+shared volume that is automatic. With a bucket, the `match-artifacts`
+fetcher keeps the mounted directory current, and the matcher picks the
+change up from there.
 
 #### Fingerprinter (on-demand)
 
-Same image as the matcher, but with a different entry point. The fingerprinter is triggered by an event (S3 upload, scheduled task, etc.).
+Same image as the matcher, but with a different entry point — the
+fingerprinter is a command, not a server:
+
+```bash
+docker run --rm -v /srv/catalogue:/data \
+  describeat-match \
+  describeat-match-fingerprint add \
+    --title-id oppenheimer \
+    --reference /data/reference/oppenheimer.wav \
+    --model /data/model.pt \
+    --index /data/index.pt \
+    --catalogue /data/catalogue.json \
+    --title-uuid 2b237778-288a-4b05-b075-798804d26537 \
+    --song-id 42
+```
+
+The fingerprinter writes the index atomically, so a matcher reading it
+while it is written sees either the old index or the new one.
+
+#### MCP server (for other agents)
+
+Same image as the matcher, with a different entry point. Where the
+matcher serves the app over HTTP, this serves an agent over MCP — the
+same catalogue and the same matcher, so both give the same answer to
+the same question.
+
+```bash
+docker run --rm -v /srv/catalogue:/data -p 8000:8000 \
+  describeat-match \
+  describeat-match-mcp \
+    --transport streamable-http --port 8000 --stateless
+```
+
+The server listens on every interface by default. A server in a
+container that listens only on its own loopback address cannot be
+reached from outside it, so the `-p` above would forward to nothing.
+
+Use `--stateless` behind a load balancer, where a client's next request
+may reach a different instance. For a local agent that launches the
+command as a child process, use `--transport stdio` — which is the
+default — and give it the same environment variables.
+
+The tool set is three: search the catalogue, match a recording, and
+report whether the service can be trusted. The service's own README
+explains why there is deliberately no tool for describing what happens
+at a moment in a title.
 
 **For AWS Fargate:** Set desired count to 0. Use a Lambda to start a new task when needed; the task scales back to 0 after processing.
 
 **For Kubernetes:** Use a Job or Deployment with HPA. Set min replicas to 0.
 
 **For a simple server:** Run on a small instance. Trigger via cron or webhook. Scale manually if needed.
+
+**For Dejavu-based or a commercial library:** Follow that engine's own deployment guide. The pattern is the same — a stateless HTTP service that takes audio in and returns a match out.
 
 ---
 

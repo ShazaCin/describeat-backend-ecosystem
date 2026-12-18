@@ -181,6 +181,57 @@ def test_the_reload_is_atomic_from_a_readers_point_of_view(tmp_path):
     assert all(title.patch_count > 0 for title in matcher.index.titles)
 
 
+def test_the_catalogue_is_reloaded_before_the_index(tmp_path, monkeypatch):
+    """The catalogue is never behind the index.
+
+    The matcher answers with the title id from the catalogue file. If
+    the index were swapped in first there would be a moment when it
+    knew a title that the catalogue file did not describe yet, and it
+    would answer with the index key as the title id. The app looks a
+    title up by its title id, so it would find nothing, and the sync
+    would land nowhere without anything failing.
+
+    The catalogue file is written before the index, so reloading it
+    first keeps the catalogue at least as new as the index. The window
+    where the catalogue is newer than the index is harmless: a title
+    the index does not know about yet simply cannot be matched.
+    """
+    index_path = tmp_path / "index.pt"
+    catalogue_path = tmp_path / "catalogue.json"
+    _write_index(index_path, ["a"])
+    _write_catalogue(catalogue_path, {"a": "uuid-a"})
+
+    matcher = _matcher(index_path, catalogue_path)
+
+    # Both files change, as they do when a title is added.
+    _write_index(index_path, ["a", "b"])
+    _write_catalogue(catalogue_path, {"a": "uuid-a", "b": "uuid-b"})
+
+    # What the index held at the moment the catalogue was reloaded.
+    seen = {}
+
+    from describeat_match_service import matching
+
+    original = matching.Matcher._reload_catalogue
+
+    def watched(self, stamp):
+        seen["index_at_catalogue_reload"] = {
+            title.title_id for title in self.index.titles
+        }
+        return original(self, stamp)
+
+    monkeypatch.setattr(matching.Matcher, "_reload_catalogue", watched)
+
+    assert matcher.refresh_if_changed() is True
+
+    # The index was still the old one when the catalogue was reloaded.
+    assert seen["index_at_catalogue_reload"] == {"a"}
+
+    # And afterwards every title in the index can be resolved.
+    for title in matcher.index.titles:
+        assert matcher.catalogue.get(title.title_id) is not None
+
+
 def test_a_missing_file_is_not_an_error(tmp_path):
     """A matcher built without paths has nothing to reload, and says so."""
     matcher = Matcher(

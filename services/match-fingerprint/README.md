@@ -42,6 +42,10 @@ describeat-match-fingerprint add \
 # Take a title out, for when it is withdrawn or being re-uploaded.
 describeat-match-fingerprint remove --title-id oppenheimer --index /data/index.pt
 
+# Take it out of the catalogue file as well, so the two agree.
+describeat-match-fingerprint remove --title-id oppenheimer \
+  --index /data/index.pt --catalogue /data/catalogue.json
+
 # Report what the index holds.
 describeat-match-fingerprint status --index /data/index.pt
 ```
@@ -50,12 +54,35 @@ Every command takes `--json`, for scripts and for an agent supervising an
 upload. The plain-text output is written as sentences, so it reads
 properly through a screen reader.
 
-## Two things that matter
+## Three things that matter
 
 **The write is atomic.** The index file is written to a temporary name
 and then moved over the target. A matcher reading the index at that
 moment gets either the old index or the new one, never half of each.
 The same is true of the catalogue file.
+
+**The catalogue file is written before the index.** The matcher answers
+with the title id from the catalogue file, and the app looks a title up
+by that id. If the index were written first there would be a moment
+when the matcher knew a title that the catalogue file did not describe
+yet, and it would answer with the index key as the title id — which
+the app cannot resolve, so the sync would land nowhere without
+anything having failed.
+
+Writing the catalogue file first leaves a harmless gap instead: a
+title in the catalogue file that the index does not know about yet
+cannot be matched, which is what a title that has not arrived should
+look like. If the index cannot be written, the catalogue file is put
+back the way it was, so the two always agree on which titles exist.
+
+**A removal writes the index first.** It is the same rule pointed the
+other way, because the danger is the opposite one. If the catalogue
+file were written first there would be a moment when the index still
+held the title and the catalogue file did not, and the matcher would
+answer it with the wrong id. The index going first leaves a title in
+the catalogue file that cannot be matched, which is harmless. Give
+`remove` the `--catalogue` option so the withdrawn title is taken out
+of both.
 
 **A different model is refused.** An index holds embeddings from one
 model's space, and a matcher running a different checkpoint would find

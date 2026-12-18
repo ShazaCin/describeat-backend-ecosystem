@@ -38,12 +38,8 @@ export DESCRIBEAT_MATCH_CATALOGUE=catalogue.json
 describeat-match serve --port 5000
 ```
 
-Under gunicorn, which is what a deployment should use:
-
-```bash
-gunicorn --bind 0.0.0.0:5000 --workers 2 \
-  "describeat_match_service.app:build_from_environment()"
-```
+Under gunicorn, which is what a deployment should use, see
+[deploying it](#deploying-it).
 
 The application is a plain WSGI callable, so it also runs under a Lambda
 adapter or any other WSGI host without changing.
@@ -123,6 +119,15 @@ this file is still matchable, but it is answered with its index key as
 the title id, which the app will not resolve. The service says so when
 it starts, because a missing title is otherwise a silent failure.
 
+**The catalogue file is never behind the index.** The two are read
+together, and the answer comes from this file, so a title in the index
+that this file does not describe yet would be answered with the wrong
+id. The fingerprinter therefore writes this file before the index, and
+the service reloads it before the index. The gap that leaves is
+harmless: a title in this file that the index does not know about yet
+cannot be matched, which is what a title that has not arrived should
+look like.
+
 ## Checking a deployment
 
 ```bash
@@ -132,6 +137,71 @@ describeat-match check --clip recording.mp3
 This reports how many titles the index and the catalogue each hold, which
 of the index's titles the catalogue does not describe, and what the
 service answers for a clip. Add `--json` for machine-readable output.
+
+### The health check
+
+There is also an HTTP endpoint for a load balancer to ask:
+
+```
+GET /health
+```
+
+It answers **200** when the service can do its job and **503** when it
+cannot, and it says why:
+
+```json
+{"status": "OK", "device": "cpu", "titles": 173, "patches": 484781,
+ "confidence_check": 0.85, "problems": []}
+```
+
+A service running with an empty index, or with a model that failed to
+load, answers 503 with the reason. That matters because a process
+being alive is not the same as it being able to answer, and a health
+check that says "fine" for a service that cannot match sends real
+listener requests into it.
+
+The check is deliberately cheap: it reads what is already in memory
+rather than loading anything, because a probe that loaded the model
+would cost a GPU second every few seconds.
+
+### Deploying it
+
+There is a [Dockerfile](Dockerfile) for the service:
+
+```bash
+docker build -f services/match-service/Dockerfile -t describeat-match .
+docker run --rm -p 5000:5000 \
+  -v /srv/catalogue:/data:ro \
+  -e DESCRIBEAT_MATCH_MODEL=/data/model.pt \
+  -e DESCRIBEAT_MATCH_INDEX=/data/index.pt \
+  -e DESCRIBEAT_MATCH_CATALOGUE=/data/catalogue.json \
+  describeat-match
+```
+
+The image holds the code, not the catalogue. The model, the index and
+the catalogue file are mounted, because they change whenever the
+catalogue grows and baking them in would mean a new image for every
+new title.
+
+Under gunicorn, which is what the image uses:
+
+```bash
+gunicorn --bind 0.0.0.0:5000 --workers 1 --threads 4 \
+  "describeat_match_service.app:application"
+```
+
+The application is a plain WSGI callable, so it also runs under a Lambda
+adapter or any other WSGI host without changing.
+
+**Memory** is dominated by the index, which the service holds in
+memory: 484,781 patches for 173 titles. Budget for roughly a hundred
+megabytes per hundred titles, and measure against your own catalogue
+before sizing the instance.
+
+**One worker per device.** The model is loaded once per worker, so a
+second worker on the same GPU doubles the memory for nothing. The
+threads are for the requests waiting on ffmpeg, which releases the
+GIL.
 
 ## What it scored
 
