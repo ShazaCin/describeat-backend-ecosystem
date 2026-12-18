@@ -19,10 +19,13 @@ from describeat_match_artifacts.manifest import (
 )
 from describeat_match_artifacts.storage import (
     ArtifactError,
+    build_client,
     fetch,
     fetch_manifest,
     load_bucket,
+    load_endpoint,
     load_prefix,
+    load_region,
     publish,
     watch,
 )
@@ -393,6 +396,94 @@ def test_the_bucket_comes_from_the_environment(monkeypatch):
 def test_no_bucket_configured_is_not_an_error(monkeypatch):
     monkeypatch.delenv("DESCRIBEAT_MATCH_ARTIFACT_BUCKET", raising=False)
     assert load_bucket() is None
+
+
+def test_the_endpoint_comes_from_the_environment(monkeypatch):
+    monkeypatch.setenv(
+        "DESCRIBEAT_MATCH_ARTIFACT_ENDPOINT",
+        "https://account.r2.cloudflarestorage.com",
+    )
+    assert load_endpoint() == "https://account.r2.cloudflarestorage.com"
+
+
+def test_the_endpoint_comes_from_the_command_line_first(monkeypatch):
+    monkeypatch.setenv(
+        "DESCRIBEAT_MATCH_ARTIFACT_ENDPOINT", "https://from-the-environment"
+    )
+    assert load_endpoint("https://from-the-command-line") == (
+        "https://from-the-command-line"
+    )
+
+
+def test_no_endpoint_configured_means_aws(monkeypatch):
+    """An unset endpoint is AWS S3, which is what the tool always did."""
+    monkeypatch.delenv("DESCRIBEAT_MATCH_ARTIFACT_ENDPOINT", raising=False)
+    assert load_endpoint() is None
+
+
+def test_a_trailing_slash_is_trimmed_from_the_endpoint(monkeypatch):
+    """A trailing slash on an endpoint URL confuses the S3 signer."""
+    monkeypatch.setenv(
+        "DESCRIBEAT_MATCH_ARTIFACT_ENDPOINT",
+        "https://account.r2.cloudflarestorage.com/",
+    )
+    assert load_endpoint() == "https://account.r2.cloudflarestorage.com"
+
+
+def test_the_region_comes_from_the_environment(monkeypatch):
+    monkeypatch.setenv("DESCRIBEAT_MATCH_ARTIFACT_REGION", "auto")
+    assert load_region() == "auto"
+
+
+def test_no_region_configured_is_not_an_error(monkeypatch):
+    monkeypatch.delenv("DESCRIBEAT_MATCH_ARTIFACT_REGION", raising=False)
+    assert load_region() is None
+
+
+def test_the_client_is_built_with_the_endpoint(monkeypatch):
+    """The whole point: a bucket in R2 is not reachable without one.
+
+    A client built with no endpoint resolves against AWS, so it would
+    look for the bucket in the wrong place and report it as missing.
+    """
+    captured = {}
+
+    def fake_client(service, **settings):
+        captured["service"] = service
+        captured.update(settings)
+        return object()
+
+    import boto3
+
+    monkeypatch.setattr(boto3, "client", fake_client)
+
+    build_client("https://account.r2.cloudflarestorage.com", "auto")
+
+    assert captured["service"] == "s3"
+    assert captured["endpoint_url"] == (
+        "https://account.r2.cloudflarestorage.com"
+    )
+    assert captured["region_name"] == "auto"
+
+
+def test_the_client_without_an_endpoint_is_an_aws_one(monkeypatch):
+    """With no endpoint configured the client is an ordinary AWS one."""
+    captured = {}
+
+    def fake_client(service, **settings):
+        captured["service"] = service
+        captured.update(settings)
+        return object()
+
+    import boto3
+
+    monkeypatch.setattr(boto3, "client", fake_client)
+
+    build_client(None, None)
+
+    assert captured["service"] == "s3"
+    assert "endpoint_url" not in captured
+    assert "region_name" not in captured
 
 
 def test_the_prefix_is_normalised(monkeypatch):

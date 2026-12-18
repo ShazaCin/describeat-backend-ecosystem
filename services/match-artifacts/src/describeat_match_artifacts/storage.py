@@ -30,6 +30,18 @@ BUCKET_ENV = "DESCRIBEAT_MATCH_ARTIFACT_BUCKET"
 #: Environment variable naming the prefix within the bucket.
 PREFIX_ENV = "DESCRIBEAT_MATCH_ARTIFACT_PREFIX"
 
+#: Environment variable naming the S3 endpoint to talk to.
+#:
+#: Empty means AWS S3. Cloudflare R2 speaks the S3 API but is not
+#: AWS, and it needs its own endpoint, so a deployment whose bucket is
+#: in R2 sets this to its account URL.
+ENDPOINT_ENV = "DESCRIBEAT_MATCH_ARTIFACT_ENDPOINT"
+
+#: Environment variable naming the region to sign requests for.
+#:
+#: R2 requires ``auto``; AWS S3 uses a real region name.
+REGION_ENV = "DESCRIBEAT_MATCH_ARTIFACT_REGION"
+
 
 class ArtifactError(Exception):
     """Something stopped the artefacts being published or fetched."""
@@ -54,6 +66,49 @@ def load_prefix(raw: str | None = None) -> str:
     if raw is None:
         raw = os.environ.get(PREFIX_ENV, "")
     return str(raw or "").strip("/")
+
+
+def load_endpoint(raw: str | None = None) -> str | None:
+    """The S3 endpoint to talk to, or ``None`` for AWS S3.
+
+    Cloudflare R2 is S3-compatible but is not AWS. It is reached at
+    ``https://<account id>.r2.cloudflarestorage.com`` and it signs
+    requests for the region ``auto``, so a deployment using it has to
+    say so — a client built without an endpoint would talk to AWS and
+    never to the bucket.
+    """
+    if raw is None:
+        raw = os.environ.get(ENDPOINT_ENV)
+    if not raw:
+        return None
+    return str(raw).strip().rstrip("/")
+
+
+def load_region(raw: str | None = None) -> str | None:
+    """The region to sign requests for, or ``None`` for AWS's default."""
+    if raw is None:
+        raw = os.environ.get(REGION_ENV)
+    if not raw:
+        return None
+    return str(raw).strip()
+
+
+def build_client(
+    endpoint: str | None = None, region: str | None = None
+) -> Any:
+    """Build the S3 client the artefacts are published and fetched with.
+
+    ``boto3`` is imported here rather than at the top of the module,
+    so the tool is installed and tested without the AWS SDK present.
+    """
+    import boto3
+
+    settings: dict[str, Any] = {}
+    if endpoint:
+        settings["endpoint_url"] = endpoint
+    if region:
+        settings["region_name"] = region
+    return boto3.client("s3", **settings)
 
 
 def _key(prefix: str, key: str) -> str:
@@ -137,9 +192,7 @@ def publish(
             raise ArtifactError(f"The {what} {path} does not exist.")
 
     if client is None:
-        import boto3
-
-        client = boto3.client("s3")
+        client = build_client(load_endpoint(), load_region())
 
     manifest = build_manifest(model, index, catalogue)
 
@@ -190,9 +243,7 @@ def fetch_manifest(
         ArtifactError: If there is no manifest, or it cannot be read.
     """
     if client is None:
-        import boto3
-
-        client = boto3.client("s3")
+        client = build_client(load_endpoint(), load_region())
 
     with tempfile.TemporaryDirectory(prefix="describeat-manifest-") as workdir:
         path = Path(workdir) / CURRENT_KEY
@@ -245,9 +296,7 @@ def fetch(
     destination.mkdir(parents=True, exist_ok=True)
 
     if client is None:
-        import boto3
-
-        client = boto3.client("s3")
+        client = build_client(load_endpoint(), load_region())
 
     if manifest is None:
         manifest = fetch_manifest(bucket, prefix=prefix, client=client)
@@ -308,9 +357,7 @@ def watch(
         stop: Whether to stop. Checked before each pass.
     """
     if client is None:
-        import boto3
-
-        client = boto3.client("s3")
+        client = build_client(load_endpoint(), load_region())
 
     current: str | None = None
 

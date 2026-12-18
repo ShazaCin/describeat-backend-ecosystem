@@ -51,6 +51,30 @@ The bucket comes from `DESCRIBEAT_MATCH_ARTIFACT_BUCKET` and the
 prefix from `DESCRIBEAT_MATCH_ARTIFACT_PREFIX`, so the flags are only
 needed when they differ from the environment.
 
+## Cloudflare R2
+
+R2 speaks the S3 API but is not AWS, and it is reached at its own
+endpoint. Without one, the client resolves against AWS and looks for
+the bucket in the wrong place.
+
+```bash
+export DESCRIBEAT_MATCH_ARTIFACT_ENDPOINT="https://<account id>.r2.cloudflarestorage.com"
+export DESCRIBEAT_MATCH_ARTIFACT_REGION="auto"
+export DESCRIBEAT_MATCH_ARTIFACT_BUCKET="my-describeat-catalogue"
+
+describeat-match-artifacts fetch --destination /data
+```
+
+`DESCRIBEAT_MATCH_ARTIFACT_REGION` is `auto` for R2, because that is
+the only region it signs for. Leave both unset for AWS S3, which is
+what the tool did before and still does.
+
+The credentials are the usual AWS environment variables —
+`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` — holding an R2 API
+token's access key pair. A Cloudflare account API token is not one:
+the S3 API wants an access key id of exactly 32 characters, and the
+account token is neither that nor a secret access key.
+
 ## Fetching
 
 ```bash
