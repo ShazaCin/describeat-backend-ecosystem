@@ -7,6 +7,8 @@ no network access and no AWS credentials.
 from __future__ import annotations
 
 import json
+import sys
+import types
 
 import pytest
 
@@ -453,9 +455,11 @@ def test_the_client_is_built_with_the_endpoint(monkeypatch):
         captured.update(settings)
         return object()
 
-    import boto3
-
-    monkeypatch.setattr(boto3, "client", fake_client)
+    # The AWS SDK is an optional extra, so it may not be installed.
+    # Patch the name the module imports it under rather than importing
+    # it here, or this test fails on a machine without the SDK.
+    monkeypatch.setitem(sys.modules, "boto3", types.SimpleNamespace(
+        client=fake_client))
 
     build_client("https://account.r2.cloudflarestorage.com", "auto")
 
@@ -475,9 +479,8 @@ def test_the_client_without_an_endpoint_is_an_aws_one(monkeypatch):
         captured.update(settings)
         return object()
 
-    import boto3
-
-    monkeypatch.setattr(boto3, "client", fake_client)
+    monkeypatch.setitem(sys.modules, "boto3", types.SimpleNamespace(
+        client=fake_client))
 
     build_client(None, None)
 
